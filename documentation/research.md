@@ -1,6 +1,8 @@
 # Research
 
-10/20
+</hr>
+
+## 10/20
 
 From prexisting libs (libtmcg), there appears to be a basic workflow that exists. 
 
@@ -16,12 +18,28 @@ I looks like the idea is:
 
 The implmentation in t-poker.cc is redicoulously long. An idea API would involve those simple steps but with minimal work from the user/coder. Here is a potential example:
 
-
 ```python
+class ZK_Messages(Enum): # Enums for messaging?
+    REQUEST_CARD = '"MSG_Type": "Request", "For": "Card"'
+    SHOW_CARD = '"MSG_Type": "Show", "For": "Card"'
+    START_SHUFFLE = '"MSG_Type": "Start", "For": "Shuffle"'
+    PUSH_SHUFFLE = '"MSG_Type": "Push", "For": "Shuffle"'
+    ...
 
-class ZK_Game_Handler {
+class ZK_Game_Handler:
+
+    # Input Member Vars
+    playerConnections = ...
+    port = ...
+    deck = ...
+    hasher = ...
+
+    # Status Member Vars
+    active_deck = ...       # Possible way to track current deck status?
+    status_blockchain = ... # Possible way of tracking previous actions?
+
     # Initialize with the deck, and the connections to other players
-    ZK_Game_Server(deck=[], playerConnections=[], hasher=SHA256):
+    def __init__(deck=[], port=8000, playerConnections=[], hasher=SHA256):
         ...
         asyncio.start_server()
         asyncio.open_connection()
@@ -30,6 +48,8 @@ class ZK_Game_Handler {
 
     # Message request stack
     def read_game_request_stack():
+        ...
+        # Complete automatic actions
         ...
         return message if not null
 
@@ -63,7 +83,8 @@ class ZK_Game_Handler {
             player.send(proof)
         ...
 
-}
-
 ```
-    
+
+For the actual cryptography, we should set up a class or function file that handles cryptographic functions. This way we can keep things consise and separated.
+
+</hr>
