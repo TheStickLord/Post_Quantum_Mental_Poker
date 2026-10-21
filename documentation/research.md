@@ -31,8 +31,11 @@ class ZK_Game_Handler:
     # Input Member Vars
     playerConnections = ...
     port = ...
-    deck = ...
     hasher = ...
+
+    deck = ...
+    hand = ... # generated for you!
+    
 
     # Status Member Vars
     active_deck = ...       # Possible way to track current deck status?
@@ -53,6 +56,11 @@ class ZK_Game_Handler:
         ...
         return message if not null
 
+
+    # Checks for cheating
+    def check_cheating():
+        ...
+        return false
 
     # Shuffle protocol (maybe?)
     def start_shuffle():
