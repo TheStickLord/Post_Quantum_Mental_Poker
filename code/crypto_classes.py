@@ -8,7 +8,7 @@ class DeckStack:
     cards = []
 
     def __init__(data: list, data_block_size: int):
-        for card in data
+        pass
 
     def pop():
         return ...
