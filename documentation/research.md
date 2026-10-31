@@ -96,3 +96,27 @@ class ZK_Game_Handler:
 For the actual cryptography, we should set up a class or function file that handles cryptographic functions. This way we can keep things consise and separated.
 
 </hr>
+
+## 10/30
+
+After briefly researching the encryption scheme used in Schindelhaur's (Goldwasser-Micali-style, GMS) we found that the encryption scheme requires a homomorphic scheme.
+
+GMS works through the following equation:
+
+    c = (r^2 * y^b) % n
+
+    b | the bit (0, or 1)
+    n | p*q, the player's public modulus
+    y | a public quadric nonresidue (?)
+    r | a fresh randomness
+
+    p,q is kept secret by the player
+
+Other encryption methods seem more difficult in terms of construction, and also are already found in other projects (like the geometryxyz/metnal-poker implementation and the libtmcg implementation). In addition, these schemes have less researched proving methods, which ain't good.
+
+Best project direction for producing a more efficient system might just be building out our user friendly API, a easy to use networked add on, and an independent transcript/game verifier. Simple as. Im not a fan of math anyways!
+
+The verifier breakdown:
+- Crypto Verifier: Checks that the shuffle proofs, decryption proofs, and signatures are correct
+- Game-rule Verifier: Ensures that each player is correctly doing their turn (let the player add a turn order?)
+- History Verifier: Ensures that events have the correct order and refrence the expected previous state
