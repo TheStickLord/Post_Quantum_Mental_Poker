@@ -1,6 +1,18 @@
+from openfhe import CCParamsBGVRNS, GenCryptoContext, PKESchemeFeature
 import pickle
 import numpy as np
 import secrets
+
+def GenerateBGVScheme():
+    params = CCParamsBGVRNS()
+    params.SetPlaintextModulus(65537)
+    params.SetMultiplicativeDepth(2)
+
+    bgv = GenCryptoContext(params)
+    bgv.Enable(PKESchemeFeature.PKE)
+    bgv.Enable(PKESchemeFeature.LEVELEDSHE)
+
+    return bgv
 
 class DeckStack:
     """
