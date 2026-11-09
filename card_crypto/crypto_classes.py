@@ -24,7 +24,11 @@ class Hand:
 
 class Card:
     '''
-    The Card class contains the bit shares for each player, represented in a {players * bit_length} matrix.
+    The Card class contains the bit shares for each player, stored as a matrix with one row per player.
+    Each row holds a single object (the player's share), which is currently a list of bits but may later be
+    replaced by an encrypted object (e.g. an openfhe ciphertext).
+
+    XOR-ing every player's share together (bitwise) yields the card's value.
 
     Parameters:
         value: int          | This card's value
@@ -36,22 +40,24 @@ class Card:
     # Constructor -----------------------------------------------------------------------------------------------------
     def __init__(self, value: int, max_card_value: int, players: int, players_pks: any):
         if value < 0:
-            raise ValueError("The card {value} must be >= 0")
+            raise ValueError(f"The card value {value} must be >= 0")
         if max_card_value < value:
-            raise ValueError("The {max_card_value} (or max card space) must be >= {value}")
+            raise ValueError(f"The max_card_value {max_card_value} (or max card space) must be >= {value}")
         if players < 2:
-            raise ValueError("The {player} count must be >= 2")
-        
-        self.shares_matrix = np.zeros((players, len(bin(max_card_value)) - 2), dtype=object) # Initialize the shares matrix
+            raise ValueError(f"The player count {players} must be >= 2")
+
         self.players = players
         self.players_pks = players_pks
+        self.max_card_value = max_card_value
+        self.bit_length = max(1, self.max_card_value.bit_length())
+
+        # One row per player; each row stores a single object (that player's share)
+        self.shares_matrix = np.empty(players, dtype=object)
 
         self.__generate_shares(value)
         self.print_matrix() # TODO: Remove after debugging
 
-        for player in range(players):
-            self.__encrypt_matrix()
-            pass
+        self.__encrypt_matrix()
 
         #self.print_matrix() # TODO: Remove after debugging
 
@@ -59,49 +65,53 @@ class Card:
     # Private Methods -------------------------------------------------------------------------------------------------
     def __generate_shares(self, value: int):
         '''
-        Creates 'bit shares', list of 1s and 0s selected at random, for each person. Used to represent underlying card data.
+        Creates 'bit shares', lists of 1s and 0s selected at random, for each player. The final player's share
+        is computed so that XOR-ing all shares together (bitwise) results in the input value.
         Private function, only used in the Card constructor.
 
         Parameters:
             value: The initial value.
         '''
-        bit_length = self.shares_matrix.shape[1]
-        binary_val = format(value, f"0{bit_length}b")
+        value_bits = [int(b) for b in format(value, f"0{self.bit_length}b")]
 
+        # Random shares for every player except the last
         for row in range(self.players - 1):
-            for col in range(bit_length):
-                self.shares_matrix[row, col] = secrets.randbits(1)
+            self.shares_matrix[row] = [secrets.randbits(1) for _ in range(self.bit_length)]
 
-        for col in range(bit_length):
-            result = 0
-
-            for bit in self.shares_matrix[:-1, col]:
-                result ^= int(bit)
-
-            self.shares_matrix[-1, col] = int(binary_val[col]) ^ result
+        # Last share = value XOR (all other shares), so the XOR of every row equals the value
+        last_share = list(value_bits)
+        for row in range(self.players - 1):
+            last_share = [a ^ b for a, b in zip(last_share, self.shares_matrix[row])]
+        self.shares_matrix[self.players - 1] = last_share
 
 
     def __encrypt_matrix(self):
         '''
         Encrypts the card data using self.players_pks. Used in initialization of the card.
         '''
-
-        for row in range(self.shares_matrix.shape[0]):
-            for col in range(self.shares_matrix.shape[1]):
-                self.shares_matrix[row,col] = self.shares_matrix[row,col] #TODO: REPLACE w/ ENCRYPTION!!
+        # TODO: Implement encryption of each row's share with self.players_pks
+        pass
 
     # Public Methods --------------------------------------------------------------------------------------------------
     def mask_card(self):
         '''
         Masks the card data. Used in shuffling.
         '''
+        # TODO: Implement masking
+        pass
 
-        for row in range(self.shares_matrix.shape[0]):
-            for col in range(self.shares_matrix.shape[1]):
-                self.shares_matrix[row,col] = self.shares_matrix[row,col] #TODO: REPLACE w/ MASKING!!
+    def reconstruct_value(self) -> int:
+        '''
+        Used for debugging; XORs all (unencrypted) shares together and returns the resulting integer value.
+        '''
+        result = [0] * self.bit_length
+        for share in self.shares_matrix:
+            result = [a ^ b for a, b in zip(result, share)]
+        return int("".join(map(str, result)), 2)
 
     def print_matrix(self):
         '''
         Used for debugging; Prints current underlying matrix data.
         '''
-        print(self.shares_matrix)
+        for player, share in enumerate(self.shares_matrix):
+            print(f"Player {player}: {share}")
