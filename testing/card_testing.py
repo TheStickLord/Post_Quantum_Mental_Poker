@@ -14,7 +14,7 @@ from card_crypto.crypto_tools import decrypt_share, reconstruct_value
 original_value = 13
 deck_size = 52
 player_count = 6
-masking_times = 20
+masking_times = 100
 
 print_every_x_masks = masking_times / 5
 # ----------------------------

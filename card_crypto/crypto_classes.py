@@ -6,18 +6,21 @@ from openfhe import (
     CryptoContext,
     ScalingTechnique,
     Serialize,
-    BINARY
+    BINARY,
 )
 import numpy as np
 import secrets
 import hashlib
 import json
 
+
 def GenerateBGVScheme():
     params = CCParamsBGVRNS()
     params.SetPlaintextModulus(65537)
-    params.SetMultiplicativeDepth(0) # Only EvalAdd is used, so no depth is needed.
-    params.SetScalingTechnique(ScalingTechnique.FIXEDMANUAL) # Scaling is not needed for addition.
+    params.SetMultiplicativeDepth(0)  # Only EvalAdd is used, so no depth is needed.
+    params.SetScalingTechnique(
+        ScalingTechnique.FIXEDMANUAL
+    )  # Scaling is not needed for addition.
 
     bgv = GenCryptoContext(params)
     bgv.Enable(PKESchemeFeature.PKE)
@@ -88,7 +91,9 @@ class Card:
 
         # Random shares for every player except the last
         for row in range(self.players - 1):
-            self.shares_matrix[row] = [secrets.randbits(1) for _ in range(self.bit_length)]
+            self.shares_matrix[row] = [
+                secrets.randbits(1) for _ in range(self.bit_length)
+            ]
 
         # Last share = value XOR (all other shares), so the XOR of every row equals the value
         last_share = list(value_bits)
@@ -135,25 +140,36 @@ class Card:
         Masks the card data. Used in shuffling.
 
         Masking works by adding another BGV ciphertext to the prexisting shares, similar to tradition GMS mental poker but less complex!
-        Added values will be made with 0s represented by values divisible by 2 (0), and 1s will be values not divisible by 2 (1)
+        Added values will be made with 0s represented by values divisible by 2 (2), and 1s will be values not divisible by 2 (1)
+        
+        returns a private witness showing:
+        - The plaintext mask
+        - The encrypted mask
         """
 
         bgv = self.shared_context
         masking_matrix = np.empty(self.players, dtype=object)
 
-        for row in range(self.players - 1): # Generate random data
+        for row in range(self.players - 1):  # Generate random data
             masking_matrix[row] = [secrets.randbits(1) for _ in range(self.bit_length)]
 
         last_share = [0] * self.bit_length
-        for row in range(self.players - 1): # Make the last share XOR all to 0
+        for row in range(self.players - 1):  # Make the last share XOR all to 0
             last_share = [a ^ b for a, b in zip(last_share, masking_matrix[row])]
         masking_matrix[self.players - 1] = last_share
 
-        for pk_index in range(len(self.players_pks)): # Encrypt all masking matrix data
-            plaintext = bgv.MakeCoefPackedPlaintext(masking_matrix[pk_index])
-            masking_matrix[pk_index] = bgv.Encrypt(self.players_pks[pk_index], plaintext)
+        for row in range(
+            self.players
+        ):  # Represent 0 bits as 2 (still even, so parity/XOR is preserved)
+            masking_matrix[row] = [2 if bit == 0 else 1 for bit in masking_matrix[row]]
 
-        for row in range(self.players): # Add all ciphertexts to mask
+        for pk_index in range(len(self.players_pks)):  # Encrypt all masking matrix data
+            plaintext = bgv.MakeCoefPackedPlaintext(masking_matrix[pk_index])
+            masking_matrix[pk_index] = bgv.Encrypt(
+                self.players_pks[pk_index], plaintext
+            )
+
+        for row in range(self.players):  # Add all ciphertexts to mask
             ct1 = self.shares_matrix[row]
             ct2 = masking_matrix[row]
 
@@ -173,7 +189,7 @@ class Card:
                 display = "(hash) " + fingerprint
 
             print(f"Player {player}: {display}")
-        
+
 
 class DeckStack:
     """
@@ -181,37 +197,49 @@ class DeckStack:
     Each operation done in the Deck/Stack must be verified, and each operation is to be completed by one person.
     """
 
-    def __init__(self, data: list[int], player_pks: list[PublicKey], bgv_context: CryptoContext):
+    def __init__(
+        self, data: list[int], player_pks: list[PublicKey], bgv_context: CryptoContext
+    ):
         self.cards = []
         self.player_count = len(player_pks)
         self.player_pks = player_pks
         self.bgv = bgv_context
 
-        max_card_value = int(np.array(data).max())
+        self.max_card_value = int(np.array(data).max())
 
-        for value in data: # Generate card data
+        for value in data:  # Generate card data
             self.cards.append(
                 Card(
-                    value, 
-                    max_card_value, 
-                    self.player_count, 
-                    self.player_pks, 
-                    self.bgv
-                    )
+                    value, self.max_card_value, self.player_count, self.player_pks, self.bgv
                 )
+            )
 
     def shuffle(self):
         """
-        Single person shuffle. (Call this method an pass on the Deck object data to the next person)
+        Single person shuffle. (Call this method an pass on the Deck object data to the next person).
+
+        Returns a private witness showing the:
+        - Permutation of the deck
+        - The mask of the cards
+        - The encrypted mask of the cards
         """
 
         for card in self.cards:
             card.mask()
 
         n = len(self.cards)
-        for i in range(n - 1, 0, -1): # Shuffle entire deck using secrets to ensure a non-deterministic shuffle
-            j = secrets.randbelow(i + 1) # Pick a random index from 0 to i (inclusive) securely
-            self.cards[i], self.cards[j] = self.cards[j], self.cards[i] # Swap the elements
+        for i in range(
+            n - 1, 0, -1
+        ):  # Shuffle entire deck using secrets to ensure a non-deterministic shuffle
+            j = secrets.randbelow(
+                i + 1
+            )  # Pick a random index from 0 to i (inclusive) securely
+            self.cards[i], self.cards[j] = (
+                self.cards[j],
+                self.cards[i],
+            )  # Swap the elements
+
+        return ...
 
     def pop(self):
         return self.cards.pop()
@@ -222,17 +250,13 @@ class DeckStack:
         """
         self.cards.append(card)
 
-    def push(self, value: int):
+    def push_value(self, value: int):
         """
         Adds a value (converted to a Card) to the deck. Call shuffle to modify the order of the cards.
         """
         new_card = Card(
-                        value, 
-                        self.max_card_value, 
-                        self.player_count, 
-                        self.player_pks, 
-                        self.bgv
-                        )
+            value, self.max_card_value, self.player_count, self.player_pks, self.bgv
+        )
 
         self.cards.append(new_card)
 
@@ -244,10 +268,10 @@ class DeckStack:
 
         for card in self.cards:
             for player, share in enumerate(card.shares_matrix):
-                        if isinstance(share, (list, np.ndarray)):
-                            display = share
-                        else:
-                            display = hashlib.sha256(Serialize(share, BINARY)).hexdigest()
+                if isinstance(share, (list, np.ndarray)):
+                    display = share
+                else:
+                    display = hashlib.sha256(Serialize(share, BINARY)).hexdigest()
 
             fingerprints.append(hashlib.sha256(display.encode()).hexdigest())
 
@@ -258,13 +282,13 @@ class DeckStack:
         Creates a deck fingerprint by generating hashes of each card, and producing a hash of the all the combined hashes.
         """
         fingerprints = []
-        
+
         for card in self.cards:
             for player, share in enumerate(card.shares_matrix):
-                        if isinstance(share, (list, np.ndarray)):
-                            display = share
-                        else:
-                            display = hashlib.sha256(Serialize(share, BINARY)).hexdigest()
+                if isinstance(share, (list, np.ndarray)):
+                    display = share
+                else:
+                    display = hashlib.sha256(Serialize(share, BINARY)).hexdigest()
 
             fingerprints.append(hashlib.sha256(display.encode()).hexdigest())
 
@@ -274,7 +298,7 @@ class DeckStack:
 
 class HandStack:
     """
-    Class used to represent hands accross all players. This is a tool for the game and not for 
+    Class used to represent hands accross all players. This is a tool for the game and not for
     """
 
     def __init__(self):

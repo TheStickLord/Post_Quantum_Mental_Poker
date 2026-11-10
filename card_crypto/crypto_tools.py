@@ -1,5 +1,5 @@
 from .crypto_classes import DeckStack
-from .crypto_classes import Hand
+from .crypto_classes import HandStack
 from .crypto_classes import Card
 from openfhe import CryptoContext, PrivateKey
 
