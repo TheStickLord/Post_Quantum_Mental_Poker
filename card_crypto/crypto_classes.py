@@ -26,11 +26,6 @@ def GenerateBGVScheme():
     return bgv
 
 
-class Hand:
-    def __init__():
-        pass
-
-
 class Card:
     """
     The Card class contains the bit shares for each player, stored as a matrix with one row per player.
@@ -276,4 +271,20 @@ class DeckStack:
         data = json.dumps(fingerprints, separators=(",", ":")).encode("utf-8")
         return hashlib.sha256(data).hexdigest()
 
-        
+
+class HandStack:
+    """
+    Class used to represent hands accross all players. This is a tool for the game and not for 
+    """
+
+    def __init__(self):
+        self.cards = []
+
+    def push(self, card: Card):
+        self.cards.append(card)
+
+    def pop(self, index: int):
+        return self.cards.pop(index)
+
+    def get(self, index: int):
+        return self.cards[index]
