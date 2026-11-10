@@ -98,7 +98,7 @@ class Card:
         self.print_matrix()  # TODO: Remove after debugging
 
         self.__encrypt_matrix()
-        # self.print_matrix() # TODO: Remove after debugging
+        self.print_matrix() # TODO: Remove after debugging
 
     # Private Methods -------------------------------------------------------------------------------------------------
     def __generate_shares(self, value: int):

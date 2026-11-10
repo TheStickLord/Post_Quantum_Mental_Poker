@@ -12,7 +12,7 @@ player_sks = []
 for _ in range(10):
     keys = bgv.KeyGen()
 
-    player_pks.append(keys.public)
-    player_sks.append(keys.private)
+    player_pks.append(keys.publicKey)
+    player_sks.append(keys.secretKey)
 
-new_card = Card(10, 52, 10, public_pks, bgv)
+new_card = Card(10, 52, len(player_pks), player_pks, bgv)
