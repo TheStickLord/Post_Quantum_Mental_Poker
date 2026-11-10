@@ -4,16 +4,20 @@ from openfhe import (
     PKESchemeFeature,
     PublicKey,
     CryptoContext,
+    ScalingTechnique,
+    Serialize,
+    BINARY
 )
 import pickle
 import numpy as np
 import secrets
-
+import hashlib
 
 def GenerateBGVScheme():
     params = CCParamsBGVRNS()
     params.SetPlaintextModulus(65537)
-    params.SetMultiplicativeDepth(2)
+    params.SetMultiplicativeDepth(0) # Only EvalAdd is used, so no depth is needed.
+    params.SetScalingTechnique(ScalingTechnique.FIXEDMANUAL) # Scaling is not needed for addition.
 
     bgv = GenCryptoContext(params)
     bgv.Enable(PKESchemeFeature.PKE)
@@ -93,12 +97,8 @@ class Card:
 
         # One row per player; each row stores a single object (that player's share)
         self.shares_matrix = np.empty(players, dtype=object)
-
         self.__generate_shares(value)
-        self.print_matrix()  # TODO: Remove after debugging
-
         self.__encrypt_matrix()
-        self.print_matrix() # TODO: Remove after debugging
 
     # Private Methods -------------------------------------------------------------------------------------------------
     def __generate_shares(self, value: int):
@@ -114,9 +114,7 @@ class Card:
 
         # Random shares for every player except the last
         for row in range(self.players - 1):
-            self.shares_matrix[row] = [
-                secrets.randbits(1) for _ in range(self.bit_length)
-            ]
+            self.shares_matrix[row] = [secrets.randbits(1) for _ in range(self.bit_length)]
 
         # Last share = value XOR (all other shares), so the XOR of every row equals the value
         last_share = list(value_bits)
@@ -161,22 +159,44 @@ class Card:
     def mask_card(self):
         """
         Masks the card data. Used in shuffling.
-        """
-        # TODO: Implement masking
-        pass
 
-    def reconstruct_value(self) -> int:
+        Masking works by adding another BGV ciphertext to the prexisting shares, similar to tradition GMS mental poker but less complex!
+        Added values will be made with 0s represented by values divisible by 2 (0), and 1s will be values not divisible by 2 (1)
         """
-        Used for debugging; XORs all (unencrypted) shares together and returns the resulting integer value.
-        """
-        result = [0] * self.bit_length
-        for share in self.shares_matrix:
-            result = [a ^ b for a, b in zip(result, share)]
-        return int("".join(map(str, result)), 2)
+
+        bgv = self.shared_context
+        masking_matrix = np.empty(self.players, dtype=object)
+
+        for row in range(self.players - 1): # Generate random data
+            masking_matrix[row] = [secrets.randbits(1) for _ in range(self.bit_length)]
+
+        last_share = [0] * self.bit_length
+        for row in range(self.players - 1): # Make the last share XOR all to 0
+            last_share = [a ^ b for a, b in zip(last_share, masking_matrix[row])]
+        masking_matrix[self.players - 1] = last_share
+
+        for pk_index in range(len(self.players_pks)): # Encrypt all masking matrix data
+            plaintext = bgv.MakeCoefPackedPlaintext(masking_matrix[pk_index])
+            masking_matrix[pk_index] = bgv.Encrypt(self.players_pks[pk_index], plaintext)
+
+        for row in range(self.players): # Add all ciphertexts to mask
+            ct1 = self.shares_matrix[row]
+            ct2 = masking_matrix[row]
+
+            self.shares_matrix[row] = bgv.EvalAdd(ct1, ct2)
 
     def print_matrix(self):
         """
         Used for debugging; Prints current underlying matrix data.
+
+        If the underlying data is not plaintext, a SHA256 fingerprint is generated using the data to give a unique representation of underlying data.
         """
         for player, share in enumerate(self.shares_matrix):
-            print(f"Player {player}: {share}")
+            if isinstance(share, (list, np.ndarray)):
+                display = share
+            else:
+                fingerprint = hashlib.sha256(Serialize(share, BINARY)).hexdigest()
+                display = "(hash) " + fingerprint
+
+            print(f"Player {player}: {display}")
+        
