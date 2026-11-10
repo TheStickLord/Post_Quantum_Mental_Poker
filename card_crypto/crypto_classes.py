@@ -8,10 +8,10 @@ from openfhe import (
     Serialize,
     BINARY
 )
-import pickle
 import numpy as np
 import secrets
 import hashlib
+import json
 
 def GenerateBGVScheme():
     params = CCParamsBGVRNS()
@@ -24,26 +24,6 @@ def GenerateBGVScheme():
     bgv.Enable(PKESchemeFeature.LEVELEDSHE)
 
     return bgv
-
-
-class DeckStack:
-    """
-    Deck/Stack used as the basis for shared mental poker operations (like shuffling)
-    """
-
-    cards = []
-
-    def __init__(data: list, data_block_size: int):
-        pass
-
-    def shuffle():
-        pass
-
-    def pop():
-        return ...
-
-    def push(card):
-        pass
 
 
 class Hand:
@@ -67,7 +47,6 @@ class Card:
         shared_context: CryptoContext   | Conext used for encryption
     """
 
-    # Constructor -----------------------------------------------------------------------------------------------------
     def __init__(
         self,
         value: int,
@@ -156,7 +135,7 @@ class Card:
             )
 
     # Public Methods --------------------------------------------------------------------------------------------------
-    def mask_card(self):
+    def mask(self):
         """
         Masks the card data. Used in shuffling.
 
@@ -199,4 +178,102 @@ class Card:
                 display = "(hash) " + fingerprint
 
             print(f"Player {player}: {display}")
+        
+
+class DeckStack:
+    """
+    Deck/Stack used as the basis for shared mental poker operations (like shuffling).
+    Each operation done in the Deck/Stack must be verified, and each operation is to be completed by one person.
+    """
+
+    def __init__(self, data: list[int], player_pks: list[PublicKey], bgv_context: CryptoContext):
+        self.cards = []
+        self.player_count = len(player_pks)
+        self.player_pks = player_pks
+        self.bgv = bgv_context
+
+        max_card_value = int(np.array(data).max())
+
+        for value in data: # Generate card data
+            self.cards.append(
+                Card(
+                    value, 
+                    max_card_value, 
+                    self.player_count, 
+                    self.player_pks, 
+                    self.bgv
+                    )
+                )
+
+    def shuffle(self):
+        """
+        Single person shuffle. (Call this method an pass on the Deck object data to the next person)
+        """
+
+        for card in self.cards:
+            card.mask()
+
+        n = len(self.cards)
+        for i in range(n - 1, 0, -1): # Shuffle entire deck using secrets to ensure a non-deterministic shuffle
+            j = secrets.randbelow(i + 1) # Pick a random index from 0 to i (inclusive) securely
+            self.cards[i], self.cards[j] = self.cards[j], self.cards[i] # Swap the elements
+
+    def pop(self):
+        return self.cards.pop()
+
+    def push(self, card: Card):
+        """
+        Adds a card to the deck. Call shuffle to modify the order of the cards.
+        """
+        self.cards.append(card)
+
+    def push(self, value: int):
+        """
+        Adds a value (converted to a Card) to the deck. Call shuffle to modify the order of the cards.
+        """
+        new_card = Card(
+                        value, 
+                        self.max_card_value, 
+                        self.player_count, 
+                        self.player_pks, 
+                        self.bgv
+                        )
+
+        self.cards.append(new_card)
+
+    def deck_card_fingerprints(self):
+        """
+        Returns an array of all card SHA256 fingerprints.
+        """
+        fingerprints = []
+
+        for card in self.cards:
+            for player, share in enumerate(card.shares_matrix):
+                        if isinstance(share, (list, np.ndarray)):
+                            display = share
+                        else:
+                            display = hashlib.sha256(Serialize(share, BINARY)).hexdigest()
+
+            fingerprints.append(hashlib.sha256(display.encode()).hexdigest())
+
+        return fingerprints
+
+    def deck_fingerprint(self):
+        """
+        Creates a deck fingerprint by generating hashes of each card, and producing a hash of the all the combined hashes.
+        """
+        fingerprints = []
+        
+        for card in self.cards:
+            for player, share in enumerate(card.shares_matrix):
+                        if isinstance(share, (list, np.ndarray)):
+                            display = share
+                        else:
+                            display = hashlib.sha256(Serialize(share, BINARY)).hexdigest()
+
+            fingerprints.append(hashlib.sha256(display.encode()).hexdigest())
+
+        data = json.dumps(fingerprints, separators=(",", ":")).encode("utf-8")
+        return hashlib.sha256(data).hexdigest()
+
         

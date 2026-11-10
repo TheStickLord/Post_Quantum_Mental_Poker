@@ -34,7 +34,7 @@ new_card = Card(original_value, deck_size, len(player_pks), player_pks, bgv) # <
 new_card.print_matrix()                                                      # This is what it looks like
 
 for i in range(masking_times): # Mask card multiple times to simulate in game masking
-    new_card.mask_card()
+    new_card.mask()
     if (i+1) % print_every_x_masks == 0 or i == masking_times - 1:
         print("\nMask " + str(i + 1) + ":")
         new_card.print_matrix() # It should look different now!
