@@ -1,0 +1,193 @@
+diff --git a/compat.h b/compat.h
+new file mode 100644
+index 0000000..dbd378d
+--- /dev/null
++++ b/compat.h
+@@ -0,0 +1,10 @@
++/* Portability shim added for the PQ_Mental_Poker fork (not in upstream ilmx).
++ * MinGW/MSVC C runtimes have no C11 aligned_alloc; the code only needs 8-byte
++ * alignment for int64_t, which malloc already guarantees. */
++#ifndef ILMX_COMPAT_H
++#define ILMX_COMPAT_H
++#include <stdlib.h>
++#ifdef _WIN32
++#define aligned_alloc(alignment, size) malloc(size)
++#endif
++#endif
+diff --git a/mxproof.c b/mxproof.c
+index 2af136d..f28f321 100644
+--- a/mxproof.c
++++ b/mxproof.c
+@@ -92,7 +92,9 @@ void mx_proof(proof *p, const uint8_t rho[2*PQMX_SYMBYTES], const poly rlwepk[2]
+         }
+     }
+ 
+-    shortness_proof shortness_p;
++    /* PQ_Mental_Poker fix: upstream kept this on the stack and returned a
++     * pointer to it in p->sp (dangling after return). Heap-allocate it. */
++    shortness_proof *shortness_pp = (shortness_proof *) malloc(sizeof(shortness_proof));
+     for(j=0;j<2*PQMX_NV;j++){
+         polyvec_invntt_tomont(&ck.bm[j], PQMX_LAMBDA);
+         polyvec_reduce_mont(&ck.bm[j], PQMX_LAMBDA);
+@@ -101,7 +103,7 @@ void mx_proof(proof *p, const uint8_t rho[2*PQMX_SYMBYTES], const poly rlwepk[2]
+     polyvec_invntt_tomont(t->tm,2*PQMX_NV);
+     polyvec_reduce_mont(t->tm,2*PQMX_NV);
+ 
+-    shortness_prove(&shortness_p, rho+PQMX_SYMBYTES, m2, rlwepk, ck.bm, t->tm);
++    shortness_prove(shortness_pp, rho+PQMX_SYMBYTES, m2, rlwepk, ck.bm, t->tm);
+     
+     free(m2);
+     for(j=0;j<2*PQMX_NV;j++){
+@@ -122,13 +124,13 @@ void mx_proof(proof *p, const uint8_t rho[2*PQMX_SYMBYTES], const poly rlwepk[2]
+     shake128_absorb(&state, (uint8_t*)t->t0, PQMX_MU*sizeof(poly));
+     shake128_absorb(&state, (uint8_t*)t->tm, 3*PQMX_NV*sizeof(poly));
+ #ifndef NO_SHORT   
+-    shake128_absorb(&state, (uint8_t*)shortness_p.t->t0, PQMX_MU*sizeof(poly));
+-    shake128_absorb(&state, (uint8_t*)shortness_p.t->tm, (4*PQMX_LAMBDA+20*PQMX_NV+3)*sizeof(poly));
+-    shake128_absorb(&state, (uint8_t*)&shortness_p.h, sizeof(poly));
+-    shake128_absorb(&state, shortness_p.hash, PQMX_SYMBYTES);
+-    shake128_absorb(&state, (uint8_t*)shortness_p.z.e, PQMX_MU*sizeof(poly));
+-    shake128_absorb(&state, (uint8_t*)shortness_p.z.em, (4*PQMX_LAMBDA+20*PQMX_NV+3)*sizeof(poly));
+-    shake128_absorb(&state, (uint8_t*)shortness_p.z.s, PQMX_LAMBDA*sizeof(poly));
++    shake128_absorb(&state, (uint8_t*)shortness_pp->t->t0, PQMX_MU*sizeof(poly));
++    shake128_absorb(&state, (uint8_t*)shortness_pp->t->tm, (4*PQMX_LAMBDA+20*PQMX_NV+3)*sizeof(poly));
++    shake128_absorb(&state, (uint8_t*)&shortness_pp->h, sizeof(poly));
++    shake128_absorb(&state, shortness_pp->hash, PQMX_SYMBYTES);
++    shake128_absorb(&state, (uint8_t*)shortness_pp->z.e, PQMX_MU*sizeof(poly));
++    shake128_absorb(&state, (uint8_t*)shortness_pp->z.em, (4*PQMX_LAMBDA+20*PQMX_NV+3)*sizeof(poly));
++    shake128_absorb(&state, (uint8_t*)shortness_pp->z.s, PQMX_LAMBDA*sizeof(poly));
+ #endif    
+     shake128_finalize(&state);
+     shake128_squeeze(thash, PQMX_SYMBYTES, &state);
+@@ -452,13 +454,11 @@ void mx_proof(proof *p, const uint8_t rho[2*PQMX_SYMBYTES], const poly rlwepk[2]
+         polyvec_invntt_tomont(y.em, PQMX_M);
+         polyvec_reduce_mont(y.em, PQMX_M);
+ 
+-        if(polyvec_norm(y.s, 0, PQMX_LAMBDA) < PQMX_DELTA - PQMX_BETA){
+-            break;
+-        }
+-        if(polyvec_norm(y.e, 0, PQMX_MU) < PQMX_DELTA - PQMX_BETA){
+-            break;
+-        }
+-        if(polyvec_norm(y.em, 0, PQMX_M) < PQMX_DELTA - PQMX_BETA){
++        /* PQ_Mental_Poker fix: upstream broke out of the loop if ANY one vector
++         * passed the bound; rejection sampling requires ALL of them to pass. */
++        if(polyvec_norm(y.s, 0, PQMX_LAMBDA) < PQMX_DELTA - PQMX_BETA &&
++           polyvec_norm(y.e, 0, PQMX_MU) < PQMX_DELTA - PQMX_BETA &&
++           polyvec_norm(y.em, 0, PQMX_M) < PQMX_DELTA - PQMX_BETA){
+             break;
+         }
+     }while(1);
+@@ -468,7 +468,7 @@ void mx_proof(proof *p, const uint8_t rho[2*PQMX_SYMBYTES], const poly rlwepk[2]
+     p->z.em = y.em;
+     p->z.s = y.s;
+ #ifndef NO_SHORT   
+-    p->sp = (void *) &shortness_p;
++    p->sp = (void *) shortness_pp;
+ #endif
+     p->t = t;
+     memcpy(p->hash, chash, PQMX_SYMBYTES);
+diff --git a/params.h b/params.h
+index 8403ced..55bbbb0 100644
+--- a/params.h
++++ b/params.h
+@@ -3,6 +3,10 @@
+ 
+ #define PQMX_NAMESPACE(s) PQMX_##s
+ 
++/* mixcards: marks a source tree with patches/ilmx-fixes.patch applied (see
++ * CHANGES_TO_ILMX.md). native/mixcards_api.c refuses to compile without it. */
++#define MIXCARDS_ILMX_PATCH 1
++
+ #define PQMX_N 4096
+ #define PQMX_L 1024
+ #define PQMX_Q 4611686018427365377
+@@ -17,17 +21,19 @@
+ 
+ #define PQMX_MU 1
+ #define PQMX_LAMBDA 1
++#ifndef PQMX_NV
+ #define PQMX_NV 10
++#endif
+ 
+ 
+ 
+ #ifndef SHORT 
+ #define PQMX_M (8*PQMX_NV+4+PQMX_ETA)
+-#define PQMX_DELTA (1L<<43)
++#define PQMX_DELTA (1LL<<43)
+ #define PQMX_POLYCOMPRESSEDBYTES    22528
+ #else 
+ #define PQMX_M  (4*PQMX_LAMBDA+20*PQMX_NV+3)  
+-#define PQMX_DELTA (1L<<47)
++#define PQMX_DELTA (1LL<<47)
+ #define PQMX_POLYCOMPRESSEDBYTES    24576
+ #endif
+ 
+diff --git a/poly.c b/poly.c
+index c1f2ce5..c467ddf 100644
+--- a/poly.c
++++ b/poly.c
+@@ -108,7 +108,7 @@ static unsigned int rej_uniform(int64_t *r,
+     t = buf[pos++];
+     for(j=8;j<64;j+=8)
+       t |= (uint64_t)buf[pos++] << j;
+-    t &= (1L << 62)-1;
++    t &= (1LL << 62)-1;
+ 
+     if(t < PQMX_Q)
+       r[ctr++] = t;
+@@ -277,7 +277,7 @@ void poly_uniform_delta(poly *r, const uint8_t seed[PQMX_SYMBYTES], uint16_t non
+ 
+   
+ 
+-#if PQMX_DELTA == (1L<<47)  
++#if PQMX_DELTA == (1LL<<47)  
+ 
+   for(i=0;i<PQMX_N; i++){
+     r->coeffs[i] = buf[6*i+0];
+@@ -292,7 +292,7 @@ void poly_uniform_delta(poly *r, const uint8_t seed[PQMX_SYMBYTES], uint16_t non
+   }
+ 
+ 
+-#elif PQMX_DELTA == (1L<<43)  
++#elif PQMX_DELTA == (1LL<<43)  
+ 
+   for(i=0;i<PQMX_N/2; i++){
+     r->coeffs[2*i+0] = buf[11*i+0];
+diff --git a/rlwe.c b/rlwe.c
+index be817e8..d4f23c8 100644
+--- a/rlwe.c
++++ b/rlwe.c
+@@ -105,7 +105,7 @@ void rlwe_dec(poly *msg, const poly * sk, const rlwecp* cp)
+     
+     int64_t t;
+     for(j=0;j<PQMX_N;j++){
+-        t = labs(montgomery_reduce((__int128 )res.coeffs[j])); // think better way
++        t = llabs(montgomery_reduce((__int128 )res.coeffs[j])); // think better way
+         msg->coeffs[j] = ( t < PQMX_Q/4 ) ? 0 : 1;
+     }
+     
+diff --git a/shortness_proof.c b/shortness_proof.c
+index 99f487d..d292dc2 100644
+--- a/shortness_proof.c
++++ b/shortness_proof.c
+@@ -283,13 +283,11 @@ void shortness_prove(shortness_proof *p, const uint8_t rho[PQMX_SYMBYTES], poly
+         polyvec_invntt_tomont(y.em, PQMX_M);
+         polyvec_reduce_mont(y.em, PQMX_M);
+ 
+-        if(polyvec_norm(y.s, 0, PQMX_LAMBDA) < PQMX_DELTA - PQMX_BETA){
+-            break;
+-        }
+-        if(polyvec_norm(y.e, 0, PQMX_MU) < PQMX_DELTA - PQMX_BETA){
+-            break;
+-        }
+-        if(polyvec_norm(y.em, 0, PQMX_M) < PQMX_DELTA - PQMX_BETA){
++        /* PQ_Mental_Poker fix: upstream broke out of the loop if ANY one vector
++         * passed the bound; rejection sampling requires ALL of them to pass. */
++        if(polyvec_norm(y.s, 0, PQMX_LAMBDA) < PQMX_DELTA - PQMX_BETA &&
++           polyvec_norm(y.e, 0, PQMX_MU) < PQMX_DELTA - PQMX_BETA &&
++           polyvec_norm(y.em, 0, PQMX_M) < PQMX_DELTA - PQMX_BETA){
+             break;
+         }
+     }while(1);

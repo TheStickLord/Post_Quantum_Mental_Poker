@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mixcards"
+version = "0.1.0"
+description = "Threshold (t-of-n) mental card games on the ilmx lattice mix-net: shuffle, deal and reveal with zero-knowledge proofs"
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = []
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Topic :: Security :: Cryptography",
+    "Development Status :: 3 - Alpha",
+    # PyPI rejects any upload with this classifier. Remove it only once ilmx has a
+    # license that allows redistributing it (see README.md, "Licensing").
+    "Private :: Do Not Upload",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=7", "numpy>=1.21"]
+
+[project.scripts]
+mixcards = "mixcards.__main__:main"
+
+[tool.setuptools]
+packages = ["mixcards"]
+
+[tool.setuptools.package-data]
+# Built by `python native/build.py`; they must exist before `pip install .`
+mixcards = ["_lib/*.dll", "_lib/*.so", "_lib/*.dylib"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["slow: full games with real shuffle proofs (minutes)"]
