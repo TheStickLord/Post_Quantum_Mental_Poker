@@ -305,3 +305,14 @@ obj/
 
 # clangd
 .clangd/
+
+# ---------------------------------------------------------------
+# mixcards
+# ---------------------------------------------------------------
+# ilmx is downloaded and patched by mixcards/native/build.py. It has no license,
+# so its source must never be committed here.
+mixcards/vendor/
+# built native libraries (contain compiled ilmx code; rebuilt on each machine)
+mixcards/mixcards/_lib/
+# saved game transcripts from the demos (can be tens of MB)
+*.mxt
