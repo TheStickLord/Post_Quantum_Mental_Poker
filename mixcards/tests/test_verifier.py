@@ -2,10 +2,10 @@
 
 import pytest
 
-from conftest import FakeShuffler, bump, card_at, make_table
-from mixcards import CheatDetected, Player, Transcript, verify_transcript
+from conftest import bump, make_table
+from mixcards import CheatDetected, Table, Transcript, verify_transcript
 from mixcards.transcript import ZERO
-from test_threshold import Liar
+from test_keys import KeyThief
 
 
 def verify(tb):
@@ -15,10 +15,10 @@ def verify(tb):
 def play(tb):
     """A short honest hand: everyone draws a card, one board card is revealed, then
     everyone but the last player reveals their card."""
-    for p in sorted(tb.active):
+    for p in range(tb.n):
         tb.draw(p)
     tb.reveal()
-    for p in sorted(tb.active)[:-1]:
+    for p in range(tb.n - 1):
         for card in tb.hand(p):
             tb.reveal(card)
     return tb
@@ -36,22 +36,22 @@ def rechain(t: Transcript):
 # ------------------------------------------------------------- honest games
 
 def test_honest_game_with_full_audit():
-    tb = play(make_table(4, 3, deck=8))
+    tb = play(make_table(4, deck=8))
     tb.end()
     r = verify(tb)
     assert r.ok and not r.cheaters and not r.warnings, r.summary()
     assert r.checked["exact partial audit"] == r.checked["partial proof"] > 0
-    assert r.checked["revealed contribution"] == 4 * len(tb.scheme)
+    assert r.checked["revealed secret key"] == 4
 
 
 def test_unfinished_game_is_valid_but_warns():
-    tb = play(make_table(3, 2))
+    tb = play(make_table(3))
     r = verify(tb)
     assert r.ok and any("no end event" in w for w in r.warnings)
 
 
 def test_save_and_load_roundtrip(tmp_path):
-    tb = play(make_table(3, 2))
+    tb = play(make_table(3))
     tb.end()
     tb.t_log.save(tmp_path / "game.mxt")
     t2 = Transcript.load(tmp_path / "game.mxt")
@@ -60,25 +60,17 @@ def test_save_and_load_roundtrip(tmp_path):
     assert r.ok and not r.warnings, r.summary()
 
 
-def test_n_of_n_game():
-    tb = make_table(3, 3)
-    [c] = tb.draw(0)
-    tb.reveal(c)
-    tb.end()
-    assert verify(tb).ok
-
-
 # ----------------------------------------------------------- tampering
 
 def test_edited_event_breaks_chain():
-    tb = play(make_table(3, 2))
+    tb = play(make_table(3))
     next(e for e in tb.t_log.events if e.kind == "reveal").data["value"] = 99
     r = verify(tb)
     assert not r.ok and "hash chain" in r.errors[0][1]
 
 
-def test_rechained_forgery_of_an_opened_card():
-    tb = play(make_table(3, 2))
+def test_rechained_forgery_of_a_revealed_card():
+    tb = play(make_table(3))
     ev = next(e for e in tb.t_log.events if e.kind == "reveal")
     ev.data["value"] += 1
     rechain(tb.t_log)
@@ -87,110 +79,68 @@ def test_rechained_forgery_of_an_opened_card():
 
 
 def test_swapped_blob_is_detected():
-    tb = play(make_table(3, 2))
+    tb = play(make_table(3))
     ev = next(e for e in tb.t_log.events if e.kind == "reveal")
-    key = ev.data["partials"][0][2]
+    key = ev.data["partials"][0][1]
     tb.t_log.blobs[key] = bump(tb.t_log.blobs[key], 0, 1)
     r = verify(tb)
     assert not r.ok and any("does not match its hash" in m for _, m in r.errors)
 
 
-# ------------------------------------------------------ cheaters at the end
-
-def test_lying_about_hand_at_reveal():
-    tb2 = make_table(3, 2)
-    [c] = tb2.draw(1)
-    v = tb2.players[1].hand[c]
-    seq, card, _ = tb2.players[1].seen[0]
-    tb2.players[1].seen[0] = (seq, card, v + 100)      # lies about what they were dealt
-    tb2.end()
-    r = verify(tb2)
-    assert not r.ok and r.culprits == {1}
-
-
-def test_revealing_wrong_secrets():
-    tb = play(make_table(3, 2))
-    p = tb.players[0]
-    b, s, e = p.contribs[0]
-    _, s2, e2 = tb.native.keygen_contrib(tb.seed_a)
-    p.contribs[0] = (b, s2, e2)
-    tb.end()
+def test_missing_partial_is_an_error():
+    tb = play(make_table(3))
+    ev = next(e for e in tb.t_log.events if e.kind == "reveal")
+    ev.data["partials"] = ev.data["partials"][:-1]          # drop the last player's share
+    rechain(tb.t_log)
     r = verify(tb)
-    assert not r.ok and r.culprits == {0}
+    assert not r.ok and any("one from every player" in m for _, m in r.errors)
 
 
-def test_exact_audit_catches_what_relaxed_proof_bounds_allow(table43):
-    """The audit is exact: a partial off by 2^40 fails it even though rounding still works."""
-    tb = table43
-    k, who, d, _ = tb._partials(0, "reveal", prefer=None)[0]
-    s_T = tb.players[who].pieces[k][0]
-    assert tb.native.audit_partial(tb.cts[0], d, s_T)
-    assert not tb.native.audit_partial(tb.cts[0], bump(d, 7, 2 ** 40), s_T)
-
-
-# ---------------------------------------------------- cheaters during play
-
-def test_disqualified_cheater_game_is_still_valid():
-    tb = make_table(4, 3, player_cls={2: Liar})
-    tb.draw(0)
-    tb.end()
-    r = verify(tb)
-    assert r.ok, r.summary()
-    assert [p for p, _ in r.cheaters] == [2]
-
-
-def test_unjustified_disqualification_is_an_error(monkeypatch):
-    from mixcards import load
-    nat = load(4)
-    real = nat.verify_key
-    monkeypatch.setattr(nat, "verify_key",
-                        lambda seed, b, ctx, proof, bits=0: False if b"|contrib|0|1|0" in ctx else real(seed, b, ctx, proof, bits))
-    tb = make_table(3, 2)
-    monkeypatch.undo()
-    assert tb.disqualified == [1]
-    r = verify(tb)
-    assert not r.ok and any("without valid evidence" in m for _, m in r.errors)
-
-
-def test_rejected_partial_is_evidence(table43):
-    tb = table43
-
-    class Forger(FakeShuffler):
-        def partial(self, *a, **k):
-            d, proof = super().partial(*a, **k)
-            return bump(d, 3, 1 << 61), proof
-
-    tb.players[0].__class__ = Forger
-    with pytest.raises(CheatDetected):
-        tb.reveal()
-    r = verify(tb)
-    assert r.ok and [p for p, _ in r.cheaters] == [0], r.summary()
-
-
-def test_false_reveal_claim_is_evidence():
-    tb = make_table(3, 2)
-    [c] = tb.draw(2)
-    tb.players[2].hand[c] += 1
-    with pytest.raises(CheatDetected):
-        tb.reveal(c)
-    r = verify(tb)
-    assert r.ok and [p for p, _ in r.cheaters] == [2]
-
-
-def test_wrong_holder_answering_is_an_error(table43):
-    tb = table43
-    real = tb.scheme.assignment
-    tb.scheme.assignment = lambda active, prefer=None: {
-        k: max(set(active) - tb.scheme.pieces[k]) for k in real(active, prefer)}
-    tb.reveal()
-    r = verify(tb)
-    assert not r.ok and any("responsible holders" in m for _, m in r.errors)
-
-
-def test_skipping_a_card_is_an_error(table43):
-    tb = table43
+def test_skipping_a_card_is_an_error(table3):
+    tb = table3
     tb.draw(0)
     tb.zones["deck"].append(tb.zones["deck"].pop(0))   # the table quietly skips a card
     tb.draw(1)
     r = verify(tb)
     assert not r.ok and any("not the top card" in m for _, m in r.errors)
+
+
+# ------------------------------------------------------ cheaters at the end
+
+def test_lying_about_a_draw_at_the_end():
+    tb = make_table(3)
+    [c] = tb.draw(1)
+    seq, card, v = tb.players[1].seen[0]
+    tb.players[1].seen[0] = (seq, card, v + 100)       # lies about what they drew
+    tb.end()
+    r = verify(tb)
+    assert not r.ok and r.culprits == {1}
+
+
+def test_revealing_the_wrong_secret_key():
+    tb = play(make_table(3))
+    p = tb.players[0]
+    _, s2, e2 = tb.native.keygen_contrib(tb.seed_a)
+    p.key = (p.key[0], s2, e2)
+    tb.end()
+    r = verify(tb)
+    assert not r.ok and r.culprits == {0}
+
+
+def test_exact_audit_catches_what_relaxed_proof_bounds_allow(table3):
+    """The audit is exact: a partial off by 2^40 fails it even though rounding still works."""
+    tb = table3
+    who, d, _ = tb._partials(0, "reveal")[0]
+    s = tb.players[who].key[1]
+    assert tb.native.audit_partial(tb.cts[0], d, s)
+    assert not tb.native.audit_partial(tb.cts[0], bump(d, 7, 2 ** 40), s)
+
+
+# ---------------------------------------------------- evidence of cheating
+
+def test_rejected_key_is_evidence():
+    tb = Table(players=3, deck_size=4, player_cls={2: KeyThief})
+    with pytest.raises(CheatDetected):
+        tb.setup()
+    r = verify(tb)
+    assert r.ok and [p for p, _ in r.cheaters] == [2], r.summary()

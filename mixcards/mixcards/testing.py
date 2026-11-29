@@ -4,7 +4,7 @@ A real ilmx shuffle proof takes ~17 s per player for an 8-card deck. ``fast_tabl
 replaces it with ``FakeShuffler``: each player re-randomizes the pile (adds a fresh
 encryption of zero to every card) and reverses it, with no proof, and the table
 skips shuffle verification. Everything else is real: key generation, every partial
-decryption and its proof, private and public reveals, and the transcript.
+decryption and its proof, draws and reveals, and the transcript.
 
 The order is predictable (each fake shuffle reverses the pile), so this offers no card
 privacy at all. Verify such games with ``verify_transcript(t, check_shuffles=False)``.
@@ -38,7 +38,7 @@ class FakeShuffler(Player):
         return b"".join(poly_add(c, self.native.encrypt(pk, zero)) for c in reversed(cts)), b"fake"
 
 
-def fast_table(players: int, threshold: int | None = None, deck_size: int = 8, shuffle: bool = True,
+def fast_table(players: int, deck_size: int = 8, shuffle: bool = True,
                player_cls=None, **kw) -> Table:
     """A set-up table using FakeShuffler. ``player_cls`` may map seats to FakeShuffler
     subclasses (e.g. to simulate a cheater)."""
@@ -46,7 +46,7 @@ def fast_table(players: int, threshold: int | None = None, deck_size: int = 8, s
         cls = {i: player_cls.get(i, FakeShuffler) for i in range(players)}
     else:
         cls = player_cls or FakeShuffler
-    tb = Table(players=players, threshold=threshold, deck_size=deck_size, player_cls=cls,
+    tb = Table(players=players, deck_size=deck_size, player_cls=cls,
                verify_shuffles=False, **kw)
     tb.setup()
     if shuffle:

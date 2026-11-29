@@ -4,8 +4,8 @@ Every value crossing the boundary is a ``bytes`` object; see the layout notes at
 top of mixcards_api.c. One library is loaded per deck size.
 
 ``bits`` arguments give the coefficient bound of a secret: |coeff| <= 2**bits, with
-bits=0 meaning ternary. Contributions are ternary; a replicated-sharing piece is the
-sum of n ternary contributions, so it uses ``piece_bits(n)``.
+bits=0 meaning ternary. Every player's secret key is ternary, so mixcards always
+passes bits=0.
 """
 
 from __future__ import annotations
@@ -25,11 +25,6 @@ Q = 4611686018427365377
 
 class ProofError(Exception):
     """A proof failed to generate (should not happen for honest inputs)."""
-
-
-def piece_bits(n_players: int) -> int:
-    """Smallest bits with 2**bits >= n_players (bound for a sum of n ternaries)."""
-    return max(0, (n_players - 1).bit_length())
 
 
 def _lib_path(nv: int) -> Path:
@@ -143,13 +138,6 @@ class Native:
         if len(proof) != self.sizes.key_proof or len(b) != self.sizes.poly:
             return False
         return self._lib.mc_verify_key(seed_a, b, bits, ctx, len(ctx), proof) == 0
-
-    def poly_sum(self, polys: list[bytes]) -> bytes:
-        for p in polys:
-            self._check(p, self.sizes.poly, "poly")
-        out = self._buf(self.sizes.poly)
-        self._lib.mc_poly_sum(b"".join(polys), len(polys), out)
-        return out.raw
 
     def combine_pk(self, seed_a: bytes, shares: list[bytes]) -> bytes:
         for b in shares:

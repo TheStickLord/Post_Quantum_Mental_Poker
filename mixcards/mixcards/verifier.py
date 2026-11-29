@@ -4,31 +4,26 @@ It trusts nothing the table computed. It replays the events, tracking every card
 exactly as the table does (see table.py), and checks:
 
 * **History:** the hash chain is intact and every blob matches its hash.
-* **Setup:**
-  - seed commitments are opened correctly, and the seed is recomputed;
-  - every key contribution proof verifies;
-  - complaint answers are checked;
-  - every disqualification is *justified*;
-  - the piece keys, joint key and starting deck are recomputed.
+* **Setup:** the seed commitments are opened correctly and the seed is recomputed;
+  every player's key proof verifies; the joint key and the starting deck are recomputed.
 * **shuffle:** every player shuffles exactly once, in seat order, before any card is
   drawn or revealed, and each ilmx shuffle proof verifies on the previous ciphertexts.
-* **draw:** always the top card of the deck, decrypted for the drawer only, with each
-  piece answered by the holder the deterministic rule picks.
-* **reveal:** either the top card of the deck or a card from the revealing player's own
-  hand; every partial proof verifies, and the logged value and the owner's claim match
-  the decryption.
+* **draw:** always the top card of the deck, with one partial decryption from every player.
+* **reveal:** the top card of the deck or a card from the revealing player's own hand;
+  every partial proof verifies, and the logged value and the owner's claim match the
+  decryption.
 * **End:**
   - what each player claims to have drawn is checked against the partials committed at the time;
-  - revealed contributions match their keys exactly;
-  - every partial passes the exact audit (``d_T - u*s_T`` is flooding-sized);
+  - each revealed secret key matches that player's public key exactly;
+  - every partial passes the exact audit (``d_i - u*s_i`` is flooding-sized);
   - all known cards are distinct cards of the deck.
 
 ``Report.errors`` lists problems that make the game record invalid (a bad proof the
 table accepted, a broken rule, an edited transcript), with the player to blame where
-there is one. ``Report.cheaters`` lists players caught *and correctly handled*:
-justified disqualifications, rejected shuffles or partials with public evidence, and
-false claims about a card. A game can be valid and still have cheaters.
-``Report.warnings`` lists checks that could not be done, e.g. a game with no end event.
+there is one. ``Report.cheaters`` lists players caught *and correctly handled*: a rejected
+key, shuffle or partial with public evidence, or a false claim about a card. A game can
+be valid and still have a cheater. ``Report.warnings`` lists checks that could not be
+done, e.g. a game with no end event.
 """
 
 from __future__ import annotations
@@ -37,8 +32,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 
 from .cards import BadCard, decode_card, encode_card
-from .native import load, piece_bits
-from .sharing import NotEnoughPlayers, ReplicatedScheme
+from .native import load
 from .table import MAX_VALUE, derive_seed_a, game_ctx
 from .transcript import Transcript, h
 
@@ -86,6 +80,14 @@ class Verifier:
         self.r.cheaters.append((player, msg))
         self.aborted = True
 
+    def rejected(self, ev, valid: bool, what: str, reason: str):
+        """Evidence of cheating: the rejected proof must really be invalid."""
+        if valid:
+            self.err(None, f"player {ev.player}'s {what} was rejected but its proof is valid")
+            self.aborted = True
+        else:
+            self.cheat(ev.player, f"cheating {what}: {reason}")
+
     def blob(self, key, what):
         try:
             return self.t.get(key)
@@ -95,46 +97,32 @@ class Verifier:
     def ctx(self, *parts) -> bytes:
         return game_ctx(self.game_id, *parts)
 
-    def split(self, data: bytes) -> list[bytes]:
-        ct = self.nat.sizes.ct
-        if len(data) != ct * self.deck_size:
-            self.err(None, "deck blob has the wrong size", fatal=True)
-        return [data[j * ct:(j + 1) * ct] for j in range(self.deck_size)]
-
     def move(self, card, to):
         self.zones[self.zone_of[card]].remove(card)
         self.zones.setdefault(to, []).append(card)
         self.zone_of[card] = to
 
     def top(self, where):
-        """The top card of the shuffled deck."""
-        if not self.shuffled_by or self.shuffled_by != sorted(self.active):
+        """The top card of the deck, once every player has shuffled it."""
+        if self.shuffled_by != list(range(self.seats)):
             self.err(None, f"{where}: deck used before every player shuffled it", fatal=True)
         self.started = True
         return self.zones["deck"][0] if self.zones["deck"] else None
 
-    def check_assignment(self, partials, prefer, where):
-        try:
-            want = self.scheme.assignment(self.active, prefer=prefer)
-        except NotEnoughPlayers:
-            self.err(None, f"{where}: fewer than t={self.scheme.t} active players")
-            return False
-        got = {k: w for k, w, *_ in partials}
-        if got != want or len(partials) != len(want):
-            self.err(None, f"{where}: partials not from the responsible holders")
-            return False
-        return True
+    def check_senders(self, partials, where):
+        if [w for w, *_ in partials] != list(range(self.seats)):
+            self.err(None, f"{where}: partials are not one from every player in seat order", fatal=True)
 
     def verify_partials(self, ct, purpose, seq, pos, partials, where):
-        """Verify proofs for [(k, who, d, proof)] and return the combined card value."""
-        for k, who, d, proof in partials:
+        """Verify proofs for [(who, d, proof)] and return the combined card value."""
+        for who, d, proof in partials:
             self.r.checked["partial proof"] += 1
-            if not self.nat.verify_partial(self.seed_a, self.piece_keys[k], ct, d,
-                                           self.ctx(purpose, seq, pos, k, who), proof, self.bits):
-                self.err(who, f"{where}: invalid partial for piece {self.scheme.label(k)}")
+            if not self.nat.verify_partial(self.seed_a, self.keys[who], ct, d,
+                                           self.ctx(purpose, seq, pos, who), proof, 0):
+                self.err(who, f"{where}: invalid partial decryption")
                 return None
-            self.audit_items.append((k, who, ct, d, where))
-        msg, _noise = self.nat.combine(ct, [p[2] for p in partials])
+            self.audit_items.append((who, ct, d, where))
+        msg, _noise = self.nat.combine(ct, [d for _, d, _ in partials])
         try:
             return decode_card(msg)
         except BadCard:
@@ -172,36 +160,30 @@ class Verifier:
         if self.aborted:
             self.r.warnings.append("game was stopped after cheating was caught")
         elif not self.ended:
-            self.r.warnings.append("game has no end event: private reveals and the secret audit were not checked")
+            self.r.warnings.append("game has no end event: private draws and the secret-key audit were not checked")
         return self.r
 
     # ---------------------------------------------------------- setup events
-    def on_game(self, ev, game_id, seats, t, deck, values):
+    def on_game(self, ev, game_id, seats, deck, values):
         self.game_id, self.seats, self.deck_size, self.values = game_id, seats, deck, list(values)
-        if any(not 0 <= v < MAX_VALUE for v in self.values) or len(set(self.values)) != deck:
-            self.err(None, "invalid card values", fatal=True)
+        if seats < 2 or any(not 0 <= v < MAX_VALUE for v in self.values) or len(set(self.values)) != deck:
+            self.err(None, "invalid game parameters", fatal=True)
         self.nat = load(deck)
-        self.scheme = ReplicatedScheme(seats, t)
-        self.members = list(range(seats))
-        self.active = set(self.members)
         self.commits, self.reveals = {}, {}
-        self.seed_a = None
-        self.attempt = -1
-        self.disqualified_in = None
-        self.pk = None
-        self.cts = None
+        self.seed_a = self.pk = self.cts = None
+        self.keys: list[bytes] = []
         self.zones, self.zone_of, self.known = {}, {}, {}
         self.shuffled_by, self.started = [], False
         self.privates, self.private_value = {}, {}
-        self.audit_items, self.secrets, self.seen_by = [], {}, {}
+        self.audit_items, self.secrets = [], {}
 
     def on_seed_commit(self, ev, commit):
-        if self.reveals or ev.player in self.commits or ev.player not in self.members:
+        if self.reveals or ev.player != len(self.commits):
             self.err(ev.player, "seed commitment out of order", fatal=True)
         self.commits[ev.player] = commit
 
     def on_seed_reveal(self, ev, r):
-        if len(self.commits) != self.seats or ev.player in self.reveals:
+        if len(self.commits) != self.seats or ev.player != len(self.reveals):
             self.err(ev.player, "seed reveal out of order", fatal=True)
         rb = bytes.fromhex(r)
         if h(rb) != self.commits[ev.player]:
@@ -212,145 +194,75 @@ class Verifier:
                                         self.nat.sizes.seed)
             self.r.checked["seed reveal"] += self.seats
 
-    def on_dkg_start(self, ev, attempt, members, pieces):
-        if self.seed_a is None or self.pk is not None:
-            self.err(None, "key generation out of order", fatal=True)
-        if attempt != self.attempt + 1 or (attempt > 0 and self.disqualified_in != self.attempt):
-            self.err(None, "unexpected key-generation attempt", fatal=True)
-        if attempt > 0:
-            self.members = [m for m in self.members if m not in self.dq]
-        else:
-            self.dq = set()
-        if list(members) != self.members:
-            self.err(None, "key-generation members do not match", fatal=True)
-        self.attempt = attempt
-        self.scheme = ReplicatedScheme(self.members, self.scheme.t)
-        if pieces != len(self.scheme):
-            self.err(None, "wrong piece count", fatal=True)
-        self.contribs: dict[tuple[int, int], bytes] = {}
-        self.proof_ok: dict[tuple[int, int], bool] = {}
-        self.complaints: set[tuple[int, int, int]] = set()
-        self.answers: dict[tuple[int, int], bool] = {}
+    def _key_turn(self, ev):
+        if self.seed_a is None or self.pk is not None or ev.player != len(self.keys):
+            self.err(ev.player, "key out of order", fatal=True)
+        return self.ctx("key", ev.player)
 
-    def _in_dkg(self, ev, attempt):
-        if attempt != self.attempt or self.pk is not None or ev.player not in self.members:
-            self.err(ev.player, f"{ev.kind} event out of order", fatal=True)
-
-    def on_contrib(self, ev, attempt, piece, b, proof):
-        self._in_dkg(ev, attempt)
-        key = (ev.player, piece)
-        if key in self.contribs or not 0 <= piece < len(self.scheme):
-            self.err(ev.player, "duplicate or out-of-range contribution", fatal=True)
-        bb, pp = self.blob(b, "contribution"), self.blob(proof, "contribution proof")
-        self.contribs[key] = bb
+    def on_key(self, ev, b, proof):
+        ctx = self._key_turn(ev)
+        bb = self.blob(b, "key")
         self.r.checked["key proof"] += 1
-        self.proof_ok[key] = self.nat.verify_key(self.seed_a, bb, self.ctx("contrib", attempt, *key), pp, 0)
+        if not self.nat.verify_key(self.seed_a, bb, ctx, self.blob(proof, "key proof"), 0):
+            self.err(ev.player, "key proof does not verify", fatal=True)
+        self.keys.append(bb)
 
-    def on_complaint(self, ev, attempt, dealer, piece):
-        self._in_dkg(ev, attempt)
-        if ev.player not in self.scheme.holders(piece):
-            self.err(ev.player, "complaint about a piece they do not hold", fatal=True)
-        self.complaints.add((ev.player, dealer, piece))
+    def on_key_rejected(self, ev, b, proof, reason):
+        ctx = self._key_turn(ev)
+        self.rejected(ev, self.nat.verify_key(self.seed_a, self.blob(b, "key"), ctx,
+                                              self.blob(proof, "key proof"), 0), "key", reason)
 
-    def on_complaint_answer(self, ev, attempt, piece, s, e):
-        self._in_dkg(ev, attempt)
-        b = self.contribs.get((ev.player, piece))
-        if b is None or not any(d == ev.player and k == piece for _, d, k in self.complaints):
-            self.err(ev.player, "answer without a complaint", fatal=True)
-        self.r.checked["complaint answer"] += 1
-        self.answers[(ev.player, piece)] = self.nat.check_key(
-            self.seed_a, b, self.blob(s, "answer"), self.blob(e, "answer"), 0)
-
-    def on_disqualify(self, ev, attempt, piece, reason):
-        self._in_dkg(ev, attempt)
-        i = ev.player
-        if piece == -1:
-            have = sorted(k for (p, k) in self.contribs if p == i)
-            justified = have != list(range(len(self.scheme)))
-        elif (i, piece) in self.answers:
-            justified = not self.answers[(i, piece)]
-        else:
-            justified = self.proof_ok.get((i, piece)) is False
-        if justified:
-            self.r.cheaters.append((i, f"disqualified during key generation: {reason}"))
-        else:
-            self.err(None, f"player {i} was disqualified without valid evidence")
-        self.dq.add(i)
-        self.active.discard(i)
-        self.disqualified_in = attempt
-
-    def on_joint_key(self, ev, attempt, piece_keys, pk):
-        if attempt != self.attempt or self.pk is not None:
+    def on_joint_key(self, ev, pk):
+        if len(self.keys) != self.seats or self.pk is not None:
             self.err(None, "joint key out of order", fatal=True)
-        sc = self.scheme
-        for i in sc.members:
-            for k in range(len(sc)):
-                if not self.proof_ok.get((i, k)):
-                    self.err(i, f"missing or invalid contribution for piece {sc.label(k)} was accepted",
-                             fatal=True)
-        for (_, d, k) in self.complaints:
-            if not self.answers.get((d, k)):
-                self.err(d, f"complaint about piece {sc.label(k)} was not resolved", fatal=True)
-        keys = [self.nat.poly_sum([self.contribs[(i, k)] for i in sc.members]) for k in range(len(sc))]
-        if [h(b) for b in keys] != list(piece_keys):
-            self.err(None, "piece keys do not match the contributions", fatal=True)
-        self.piece_keys = keys
-        self.pk = self.nat.combine_pk(self.seed_a, keys)
+        self.pk = self.nat.combine_pk(self.seed_a, self.keys)
         if h(self.pk) != pk:
-            self.err(None, "joint public key does not match the piece keys", fatal=True)
-        self.bits = piece_bits(sc.n)
+            self.err(None, "joint public key does not match the players' keys", fatal=True)
         self.r.checked["joint key"] += 1
 
     def on_deck(self, ev, deck):
         if self.pk is None or self.cts is not None:
             self.err(None, "deck out of order", fatal=True)
-        want = b"".join(self.nat.encode_trivial(encode_card(v)) for v in self.values)
-        if h(want) != deck:
+        want = [self.nat.encode_trivial(encode_card(v)) for v in self.values]
+        if h(b"".join(want)) != deck:
             self.err(None, "starting deck is not the public encoding of the card values", fatal=True)
-        self.cts = self.split(want)
-        ids = list(range(self.deck_size))
-        self.zones = {"deck": ids}
-        self.zone_of = {c: "deck" for c in ids}
+        self.cts = want
+        self.zones = {"deck": list(range(self.deck_size))}
+        self.zone_of = {c: "deck" for c in range(self.deck_size)}
 
     # ---------------------------------------------------------- shuffle events
-    def _shuffle_turn(self, ev, turn):
-        order = sorted(self.active)
-        if self.cts is None or self.started or turn != len(self.shuffled_by) or turn >= len(order) \
-                or ev.player != order[turn]:
+    def _shuffle_turn(self, ev, out_key):
+        if self.cts is None or self.started or ev.player != len(self.shuffled_by) or ev.player >= self.seats:
             self.err(ev.player, "shuffle out of turn", fatal=True)
-        deck_in = b"".join(self.cts[c] for c in self.zones["deck"])
-        return deck_in, self.ctx("shuffle", turn, ev.player)
+        out = self.blob(out_key, "shuffled deck")
+        if len(out) != self.nat.sizes.ct * self.deck_size:
+            self.err(ev.player, "shuffled deck has the wrong size", fatal=True)
+        return b"".join(self.cts), out, self.ctx("shuffle", ev.player)
 
-    def on_shuffle(self, ev, turn, deck, proof):
-        deck_in, ctx = self._shuffle_turn(ev, turn)
-        out = self.blob(deck, "shuffled deck")
-        pr = self.blob(proof, "shuffle proof")
+    def on_shuffle(self, ev, deck, proof):
+        deck_in, out, ctx = self._shuffle_turn(ev, deck)
         if self.check_shuffles:
             self.r.checked["shuffle proof"] += 1
-            if not self.nat.shuffle_verify(self.pk, deck_in, out, ctx, pr):
+            if not self.nat.shuffle_verify(self.pk, deck_in, out, ctx, self.blob(proof, "shuffle proof")):
                 self.err(ev.player, "shuffle proof does not verify", fatal=True)
-        for c, ct in zip(self.zones["deck"], self.split(out)):
-            self.cts[c] = ct
+        ct = self.nat.sizes.ct
+        self.cts = [out[j * ct:(j + 1) * ct] for j in range(self.deck_size)]
         self.shuffled_by.append(ev.player)
 
-    def on_shuffle_rejected(self, ev, turn, deck, proof, reason):
-        deck_in, ctx = self._shuffle_turn(ev, turn)
-        if self.nat.shuffle_verify(self.pk, deck_in, self.blob(deck, "rejected deck"), ctx,
-                                   self.blob(proof, "rejected proof")):
-            self.err(None, f"player {ev.player}'s shuffle was rejected but its proof is valid")
-            self.aborted = True
-        else:
-            self.cheat(ev.player, f"cheating shuffle: {reason}")
+    def on_shuffle_rejected(self, ev, deck, proof, reason):
+        deck_in, out, ctx = self._shuffle_turn(ev, deck)
+        self.rejected(ev, self.nat.shuffle_verify(self.pk, deck_in, out, ctx, self.blob(proof, "shuffle proof")),
+                      "shuffle", reason)
 
     # ------------------------------------------------------------ card events
     def on_draw(self, ev, pos, partials):
         where = f"draw of card {pos} (event {self.seq})"
         p = ev.player
-        if p not in self.active:
-            self.err(p, f"{where}: by a player who is not at the table", fatal=True)
+        if p not in range(self.seats):
+            self.err(p, f"{where}: no such player", fatal=True)
         if pos != self.top(where):
             self.err(p, f"{where}: not the top card of the deck", fatal=True)
-        self.check_assignment(partials, p, where)
+        self.check_senders(partials, where)
         self.privates[self.seq] = {"pos": pos, "ct": self.cts[pos], "viewer": p,
                                    "partials": [tuple(x) for x in partials]}
         self.move(pos, f"hand:{p}")
@@ -367,9 +279,9 @@ class Verifier:
                 self.err(p, f"{where}: only the owner reveals a hand card", fatal=True)
         else:
             self.err(p, f"{where}: card cannot be revealed here", fatal=True)
-        self.check_assignment(partials, None, where)
+        self.check_senders(partials, where)
         got = self.verify_partials(self.cts[pos], "reveal", self.seq, pos,
-                                   [(k, w, self.blob(d, where), self.blob(pr, where)) for k, w, d, pr in partials],
+                                   [(w, self.blob(d, where), self.blob(pr, where)) for w, d, pr in partials],
                                    where)
         self.move(pos, "table")
         if got is None:
@@ -380,16 +292,12 @@ class Verifier:
             self.cheat(p, f"{where}: claimed {claimed} but the card is {got}")
         self.known[pos] = got
 
-    def on_partial_rejected(self, ev, purpose, pos, piece, d, proof, reason):
-        ok = self.nat.verify_partial(self.seed_a, self.piece_keys[piece], self.cts[pos],
-                                     self.blob(d, "rejected partial"),
-                                     self.ctx(purpose, self.seq, pos, piece, ev.player),
-                                     self.blob(proof, "rejected proof"), self.bits)
-        if ok:
-            self.err(None, f"player {ev.player}'s partial on card {pos} was rejected but its proof is valid")
-            self.aborted = True
-        else:
-            self.cheat(ev.player, f"cheating partial decryption: {reason}")
+    def on_partial_rejected(self, ev, purpose, pos, d, proof, reason):
+        valid = self.nat.verify_partial(self.seed_a, self.keys[ev.player], self.cts[pos],
+                                        self.blob(d, "rejected partial"),
+                                        self.ctx(purpose, self.seq, pos, ev.player),
+                                        self.blob(proof, "rejected proof"), 0)
+        self.rejected(ev, valid, "partial decryption", reason)
 
     # -------------------------------------------------------------- end events
     def on_reveal_seen(self, ev, seen):
@@ -405,11 +313,11 @@ class Verifier:
             where = f"draw at event {seq}"
             if seq not in self.private_value:
                 parts = []
-                for k, w, hd, hp in rec["partials"]:
+                for w, hd, hp in rec["partials"]:
                     if hd not in self.t.blobs or hp not in self.t.blobs:
                         self.err(p, f"{where}: private partials not revealed")
                         break
-                    parts.append((k, w, self.blob(hd, where), self.blob(hp, where)))
+                    parts.append((w, self.blob(hd, where), self.blob(hp, where)))
                 else:
                     self.private_value[seq] = self.verify_partials(rec["ct"], "draw", seq, rec["pos"],
                                                                    parts, where)
@@ -419,44 +327,28 @@ class Verifier:
             if claims[seq] != got:
                 self.err(p, f"{where}: claims card {rec['pos']} was {claims[seq]} but it is {got}")
             self.known[rec["pos"]] = got
-        self.seen_by[p] = True
 
-    def on_reveal_secrets(self, ev, attempt, contribs):
+    def on_reveal_secret(self, ev, s, e):
         p = ev.player
-        if attempt != self.attempt or p not in self.members:
-            self.err(p, "secrets for the wrong key generation", fatal=True)
-        if [k for k, *_ in contribs] != list(range(len(self.scheme))):
-            self.err(p, "revealed an incomplete set of contributions")
+        if p not in range(self.seats) or p in self.secrets or self.pk is None:
+            self.err(p, "secret key revealed out of order", fatal=True)
+        sk = self.blob(s, "secret key")
+        self.r.checked["revealed secret key"] += 1
+        if not self.nat.check_key(self.seed_a, self.keys[p], sk, self.blob(e, "secret key"), 0):
+            self.err(p, "revealed secret key does not match their public key")
             return
-        mine = {}
-        for k, hs, he in contribs:
-            s, e = self.blob(hs, "secret"), self.blob(he, "secret")
-            self.r.checked["revealed contribution"] += 1
-            if not self.nat.check_key(self.seed_a, self.contribs[(p, k)], s, e, 0):
-                self.err(p, f"revealed contribution to piece {self.scheme.label(k)} does not match its key")
-                return
-            mine[k] = (s, e)
-        self.secrets[p] = mine
+        self.secrets[p] = sk
 
     def on_end(self, ev):
         self.ended = True
-        sc = self.scheme
-        piece_secret = {}
-        missing = [i for i in sc.members if i not in self.secrets]
-        if not missing:
-            for k in range(len(sc)):
-                s = self.nat.poly_sum([self.secrets[i][k][0] for i in sc.members])
-                e = self.nat.poly_sum([self.secrets[i][k][1] for i in sc.members])
-                if not self.nat.check_key(self.seed_a, self.piece_keys[k], s, e, self.bits):
-                    self.err(None, f"piece {sc.label(k)} does not match its key")
-                piece_secret[k] = s
-        else:
-            self.r.warnings.append(f"players {missing} did not reveal secrets: exact partial audit skipped")
-        for k, who, ct, d, where in self.audit_items:
-            if k in piece_secret:
+        missing = [i for i in range(self.seats) if i not in self.secrets]
+        if missing:
+            self.r.warnings.append(f"players {missing} did not reveal their keys: exact partial audit skipped")
+        for who, ct, d, where in self.audit_items:
+            if who in self.secrets:
                 self.r.checked["exact partial audit"] += 1
-                if not self.nat.audit_partial(ct, d, piece_secret[k]):
-                    self.err(who, f"{where}: partial for piece {sc.label(k)} fails the exact audit")
+                if not self.nat.audit_partial(ct, d, self.secrets[who]):
+                    self.err(who, f"{where}: partial decryption fails the exact audit")
         unchecked = sorted(seq for seq in self.privates if seq not in self.private_value)
         if unchecked:
             self.r.warnings.append(f"draws at events {unchecked} were not revealed at the end")

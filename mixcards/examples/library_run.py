@@ -63,7 +63,7 @@ class Game:
         self.rounds = rounds
         self.fast = fast
         values = list(range(52)) if deck == 52 else [v * (52 // deck) for v in range(deck)]
-        self.tb = Table(players=players, deck_size=deck, values=values,          # threshold = all players
+        self.tb = Table(players=players, deck_size=deck, values=values,
                         player_cls=FakeShuffler if fast else Player, verify_shuffles=not fast)
         self.score = {p: 0 for p in range(players)}
         self.hidden: dict[int, int] = {}          # player -> hidden card id

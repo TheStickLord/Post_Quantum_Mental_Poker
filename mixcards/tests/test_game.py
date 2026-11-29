@@ -8,7 +8,7 @@ pytestmark = pytest.mark.slow
 
 
 def test_full_game():
-    tb = Table(players=3, threshold=2, deck_size=4)
+    tb = Table(players=3, deck_size=4)
     tb.setup()
     tb.shuffle()
     assert tb.shuffled_by == [0, 1, 2]
@@ -31,7 +31,7 @@ def test_cheating_shuffle_is_caught():
             ct = len(out) // 4
             return out[:ct] * 2 + out[2 * ct:], proof   # card 0 twice, card 1 gone
 
-    tb = Table(players=2, threshold=2, deck_size=4, player_cls={1: DuplicateCard})
+    tb = Table(players=2, deck_size=4, player_cls={1: DuplicateCard})
     tb.setup()
     with pytest.raises(CheatDetected) as ei:
         tb.shuffle()

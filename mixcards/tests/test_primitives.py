@@ -21,7 +21,7 @@ def public_values(tb) -> set:
 # ------------------------------------------------------------------ shuffle
 
 def test_shuffle_by_every_player_in_order():
-    tb = make_table(3, 2, deck=8, shuffle=False)
+    tb = make_table(3, deck=8, shuffle=False)
     tb.shuffle()
     assert tb.shuffled_by == [0, 1, 2]
     assert [e.player for e in tb.t_log.events if e.kind == "shuffle"] == [0, 1, 2]
@@ -29,13 +29,13 @@ def test_shuffle_by_every_player_in_order():
 
 
 def test_shuffle_only_once():
-    tb = make_table(3, 2, deck=8)
+    tb = make_table(3, deck=8)
     with pytest.raises(RuleError):
         tb.shuffle()
 
 
 def test_nothing_before_shuffle():
-    tb = make_table(3, 2, deck=8, shuffle=False)
+    tb = make_table(3, deck=8, shuffle=False)
     with pytest.raises(RuleError):
         tb.draw(0)
     with pytest.raises(RuleError):
@@ -45,18 +45,18 @@ def test_nothing_before_shuffle():
 # --------------------------------------------------------------------- draw
 
 def test_draw_is_private():
-    tb = make_table(3, 2, deck=8)
+    tb = make_table(3, deck=8)
     ids = tb.draw(1, 2)
     assert ids == [0, 1] and tb.hand(1) == ids and tb.deck == list(range(2, 8))
     assert tb.players[1].hand == {0: card_at(tb, 0), 1: card_at(tb, 1)}
     assert all(not p.hand and not p.seen for p in tb.players if p.idx != 1)   # nobody else learned it
     assert not public_values(tb)                                               # nothing public
     r = finish(tb)
-    assert r.checked["partial proof"] == 2 * len(tb.scheme)
+    assert r.checked["partial proof"] == 2 * tb.n
 
 
 def test_draw_rules():
-    tb = make_table(3, 2, deck=8)
+    tb = make_table(3, deck=8)
     with pytest.raises(RuleError):
         tb.draw(5)                     # no such player
     with pytest.raises(RuleError):
@@ -69,7 +69,7 @@ def test_draw_rules():
 # ------------------------------------------------------------------- reveal
 
 def test_reveal_top_of_deck():
-    tb = make_table(3, 2, deck=8)
+    tb = make_table(3, deck=8)
     assert tb.reveal() == card_at(tb, 0)
     assert tb.reveal() == card_at(tb, 1)
     assert tb.table == [0, 1] and tb.face == {0: card_at(tb, 0), 1: card_at(tb, 1)}
@@ -78,7 +78,7 @@ def test_reveal_top_of_deck():
 
 
 def test_reveal_a_drawn_card():
-    tb = make_table(3, 2, deck=8)
+    tb = make_table(3, deck=8)
     [c] = tb.draw(2)
     v = tb.players[2].hand[c]
     assert tb.reveal(c) == v
@@ -88,7 +88,7 @@ def test_reveal_a_drawn_card():
 
 
 def test_reveal_rules():
-    tb = make_table(3, 2, deck=8)
+    tb = make_table(3, deck=8)
     tb.reveal()
     with pytest.raises(RuleError):
         tb.reveal(0)                   # already on the table
@@ -102,7 +102,7 @@ def test_reveal_rules():
 
 
 def test_no_moves_after_end():
-    tb = make_table(3, 2, deck=8)
+    tb = make_table(3, deck=8)
     tb.end()
     with pytest.raises(RuleError):
         tb.reveal()
@@ -110,7 +110,7 @@ def test_no_moves_after_end():
 
 def test_whole_deck_round_trip():
     """Draw half, reveal the rest from the deck, then reveal every hand: every card exactly once."""
-    tb = make_table(4, 3, deck=8)
+    tb = make_table(4, deck=8)
     for p in range(4):
         tb.draw(p)
     seen = [tb.reveal() for _ in range(4)]
@@ -122,7 +122,7 @@ def test_whole_deck_round_trip():
 # ------------------------------------------------- verifier enforces the rules
 
 def test_verifier_rejects_revealing_someone_elses_card():
-    tb = make_table(3, 2, deck=8)
+    tb = make_table(3, deck=8)
     [c] = tb.draw(0)
     tb.reveal(c)
     ev = next(e for e in tb.t_log.events if e.kind == "reveal")
@@ -134,7 +134,7 @@ def test_verifier_rejects_revealing_someone_elses_card():
 
 
 def test_verifier_rejects_drawing_before_everyone_shuffled():
-    tb = make_table(3, 2, deck=8)
+    tb = make_table(3, deck=8)
     tb.draw(0)
     log = tb.t_log
     log.events = [e for e in log.events if not (e.kind == "shuffle" and e.player == 2)]

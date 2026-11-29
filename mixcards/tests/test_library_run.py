@@ -48,11 +48,10 @@ def test_hidden_card_is_private_until_revealed():
 
 def test_every_player_is_needed():
     game, text = run(["--fast", "--deck", "8", "-n", "3", "--rounds", "1"], ["r", "s", "r", "s", "r", "s"])
-    assert game.tb.t == game.tb.n == 3
     assert "needs a decryption share from all 3" in text
     for e in game.tb.t_log.events:
         if e.kind in ("draw", "reveal"):
-            assert sorted({w for _, w, *_ in e.data["partials"]}) == [0, 1, 2]
+            assert [w for w, *_ in e.data["partials"]] == [0, 1, 2]
     assert game.report.ok
 
 

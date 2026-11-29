@@ -1,7 +1,7 @@
-"""Play a short threshold game from the command line, using only shuffle, draw and reveal.
+"""Play a short game from the command line, using only shuffle, draw and reveal.
 
-    python examples/demo.py                     # 4 players, any 3 can open cards, 8-card deck
-    python examples/demo.py -n 5 -t 3 --deck 52
+    python examples/demo.py                     # 4 players, 8-card deck
+    python examples/demo.py -n 5 --deck 52
     python examples/demo.py --fast              # fake shuffles without proofs (INSECURE, seconds)
     python examples/demo.py --save game.mxt     # then: python -m mixcards verify game.mxt
 """
@@ -24,17 +24,15 @@ def main():
         pass
     ap = argparse.ArgumentParser()
     ap.add_argument("-n", "--players", type=int, default=4)
-    ap.add_argument("-t", "--threshold", type=int, default=3)
     ap.add_argument("--deck", type=int, default=8, choices=[4, 8, 52])
     ap.add_argument("--fast", action="store_true", help="fake shuffles without proofs (INSECURE, for demos)")
     ap.add_argument("--save", metavar="PATH", help="save the transcript for python -m mixcards verify")
     args = ap.parse_args()
 
     values = list(range(args.deck)) if args.deck == 52 else list(range(0, 52, 52 // args.deck))[:args.deck]
-    tb = Table(players=args.players, threshold=args.threshold, deck_size=args.deck, values=values,
+    tb = Table(players=args.players, deck_size=args.deck, values=values,
                player_cls=FakeShuffler if args.fast else Player, verify_shuffles=not args.fast)
-    print(f"{tb.n} players, any {tb.t} can open a card; {len(tb.scheme)} key pieces "
-          f"({', '.join(tb.scheme.label(k) for k in range(len(tb.scheme)))})")
+    print(f"{tb.n} players; every one of them is needed to open a card")
 
     t0 = time.time()
     tb.setup()

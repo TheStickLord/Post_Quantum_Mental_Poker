@@ -1,14 +1,12 @@
-# mixcards: threshold mental card games on the ilmx mix-net
+# mixcards: mental card games on the ilmx mix-net
 
 This project plays card games with no trusted dealer. The deck is shuffled with the lattice
 mix-net from *Improved Lattice-Based Mix-Nets for Electronic Voting* (Farzaliyev, Willemson,
 Kaasik; [ePrint 2021/1499](https://eprint.iacr.org/2021/1499)), using the authors'
 implementation [ilmx](https://github.com/Valeh2012/ilmx): ballots become cards and mix
-servers become players. Cards are opened by **group decryption** with a **t-of-n shared
-secret**:
-
-- any t players can open a card (by default t = n: every player is needed);
-- t−1 players learn nothing about it.
+servers become players. Cards are opened by **group decryption**: every player holds their own
+secret key, and a card can only be opened when **every player** contributes a partial
+decryption. No group smaller than the whole table can read a card.
 
 This is the **simplified** version: games are built from just three primitives,
 `shuffle`, `draw` and `reveal`, each with its zero-knowledge proofs.
@@ -42,15 +40,14 @@ mixcards/                   this repository (our code only)
 │  └─ mixcards_api.c        C API: contributions, key proofs, shuffle+proof, partials+proofs, combine
 ├─ mixcards/                the Python package
 │  ├─ native.py             ctypes bindings (bytes in, bytes out); refuses unpatched builds
-│  ├─ sharing.py            ReplicatedScheme(n, t): pieces, holders, who answers for each piece
-│  ├─ table.py              Player, Table: DKG (with restart), shuffle / draw / reveal, end
+│  ├─ table.py              Player, Table: joint key, shuffle / draw / reveal, end
 │  ├─ testing.py            fast INSECURE fake shuffles for tests and prototyping
 │  ├─ transcript.py         hash-chained events + content-addressed blobs; save/load (no pickle)
 │  ├─ verifier.py           independent replay of a whole game from its transcript
 │  ├─ cards.py              card value <-> 512-byte plaintext
 │  ├─ __main__.py           `mixcards verify game.mxt` / `python -m mixcards verify ...`
 │  └─ _lib/                 built libraries (created by native/build.py, not committed)
-├─ tests/                   pytest: fixes present, access structure, threshold decryption,
+├─ tests/                   pytest: fixes present, keys and group decryption,
 │                           cheating, verifier, full games
 ├─ examples/
 │  ├─ high_card.py          the smallest complete game: a template for your own
@@ -101,8 +98,8 @@ python examples/library_run.py --fast     # play Library Run in the terminal
 
 ```python
 from mixcards import Table
-tb = Table(players=4, threshold=3, deck_size=8)
-tb.setup()            # seed commit/reveal, replicated-sharing DKG, joint key, deck
+tb = Table(players=4, deck_size=8)
+tb.setup()            # seed commit/reveal, everyone's key with a proof, joint key, deck
 tb.shuffle()          # each player shuffles; ilmx proofs verified
 a, b = tb.draw(0, 2)  # private: only player 0 learns these cards (tb.players[0].hand)
 tb.reveal()           # open the top card of the deck for everyone
@@ -152,7 +149,7 @@ Inspect the state with `tb.deck`, `tb.hand(p)`, `tb.table`, `tb.face` (revealed 
 into the transcript.
 
 ```python
-tb = Table(players=3, deck_size=8)              # threshold defaults to all players
+tb = Table(players=3, deck_size=8)              # every player is needed to open a card
 tb.setup()
 tb.shuffle()
 hands = {p: tb.draw(p)[0] for p in range(3)}   # each player secretly draws one card
@@ -168,33 +165,27 @@ and the game is over when the deck is used up (start a new `Table` for the next 
 
 ## How the shared secret works
 
-**Replicated secret sharing with short pieces.**
-- For every set T of t−1 players there is one piece `s_T`, held by every player *not* in T.
-- The joint secret is `S = Σ_T s_T` and the joint public key is `B = Σ_T b_T`, where `b_T = a·s_T + e_T`.
-- Any t players hold all pieces. Any t−1 players form some T and are missing `s_T`.
-- There are C(n, t−1) pieces: n=4, t=3 gives 6, and n=5, t=3 gives 10.
-- t = n is plain n-of-n additive sharing.
+**n-of-n additive keys.** Each player i picks a short (ternary) secret `s_i` and publishes
+`b_i = a·s_i + e_i`. The joint public key is `B = Σ_i b_i`, so the joint secret is
+`S = Σ_i s_i`, which nobody knows. Opening a card needs every `s_i`, so it needs every player.
 
-Pieces are *short* polynomials, with coefficients ≤ n. That's why the same Lyubashevsky-style
-proofs used for ordinary RLWE keys also prove that each partial decryption is correct.
-Shamir sharing would give shares that are uniform mod q, and those proofs wouldn't apply.
+Keys are *short* polynomials. That's why Lyubashevsky-style proofs can show that each
+partial decryption really used the same `s_i` as the published `b_i`.
 
 | Step | What happens | Checked by |
 |---|---|---|
 | Seed | Commit/reveal `r_i`. `seed = SHAKE(game ‖ r_1…r_n)` defines the public `a` | hash commitments |
-| Contribute | For every piece T, each player i publishes `b_{i,T} = a·s_{i,T} + e_{i,T}` (ternary) | proof of knowledge of short `s, e`, which blocks rogue keys |
-| Deliver | Player i sends `(s_{i,T}, e_{i,T})` privately to every holder of T | holder checks `b_{i,T}` exactly. On a mismatch the holder **complains**; the dealer must publish that contribution or be **disqualified** |
-| Combine | Holders compute `s_T = Σ_i s_{i,T}`. Everyone computes `b_T = Σ_i b_{i,T}` and `B = Σ_T b_T` | public |
-| Shuffle | Each active player permutes the deck and re-encrypts it | ilmx shuffle proof, Fiat–Shamir bound to (game, turn, player, pk, in, out) |
-| Open | For each piece, the lowest-index active holder sends `d_T = u·s_T + f_T` (flooding noise below 2³²). Then `card = round(v − Σ d_T)` | proof that `d_T` uses the same short `s_T` as `b_T`, bound to (game, purpose, position, piece, player) |
+| Keys | Each player publishes `b_i = a·s_i + e_i`; everyone computes `B = Σ b_i` | proof of knowledge of short `s_i, e_i`, which blocks rogue keys (a player choosing `b_i` to cancel the others') |
+| Shuffle | Each player permutes the deck and re-encrypts it | ilmx shuffle proof, Fiat–Shamir bound to (game, player, pk, in, out) |
+| Open | Each player sends `d_i = u·s_i + f_i` (flooding noise below 2³²). Then `card = round(v − Σ d_i)` | proof that `d_i` uses the same short `s_i` as `b_i`, bound to (game, purpose, event, card, player) |
 
-- **Private draw by player P:** P answers for every piece it holds itself. The others send their `d_T` only to P, who checks the proofs. Only hashes go into the transcript.
-- **Reveal:** all partials are public; for a hand card the opened value must equal what the owner claimed.
-- **Disqualification:** the cheater is removed and key generation **restarts** over the remaining seats, with fresh contributions and new proof contexts. Setup only fails if fewer than t seats are left. A cheat during play stops the game, and the evidence goes into the transcript (`shuffle_rejected`, `partial_rejected`).
+- **draw by player P:** every player sends their `d_i` only to P, who checks the proofs. Only hashes go into the transcript.
+- **reveal:** all partials are public; for a hand card the opened value must equal what the owner claimed.
+- **Cheating** at any step (a bad key, shuffle or partial proof, or a false claim) stops the game, and the evidence goes into the transcript (`key_rejected`, `shuffle_rejected`, `partial_rejected`).
 - **End of game:** each player publishes:
   - what they drew;
   - the private partials they received, which match the hashes committed during the draw;
-  - their key contributions.
+  - their secret key, for the exact audit.
 
 ## Verifying a game
 
@@ -205,27 +196,25 @@ Shamir sharing would give shares that are uniform mod q, and those proofs wouldn
   - every blob matches its hash.
 - **Setup:**
   - the seed is opened correctly;
-  - every contribution proof verifies;
-  - complaint answers are checked;
-  - each disqualification is *backed by evidence*;
-  - the piece keys, joint key and starting deck are recomputed.
+  - every player's key proof verifies;
+  - the joint key and starting deck are recomputed.
 - **Shuffle:** each player shuffles once, in seat order, before any draw or reveal, and the ilmx proof is rechecked on the previous deck.
 - **Reveals:**
   - draws come from the top of the deck; reveals come from the top of the deck or the revealer's own hand;
-  - each piece is answered by the holder the deterministic rule picks;
+  - there is exactly one partial from every player;
   - every partial proof verifies;
   - logged values and owners' claims match the decryption.
 - **End:**
   - revealed draws match the committed private partials;
-  - revealed contributions match their keys exactly;
-  - every partial passes the **exact audit**: `d_T − u·s_T` must be below 2³², not just the ~2⁵⁰ the relaxed proof allows.
+  - revealed secret keys match the public keys exactly;
+  - every partial passes the **exact audit**: `d_i − u·s_i` must be below 2³², not just the ~2⁵⁰ the relaxed proof allows.
 
 The report has three lists:
 - `errors`: the record is invalid, with the player to blame;
-- `cheaters`: players caught and correctly handled (a game with an ejected cheater is still valid);
+- `cheaters`: players caught and correctly handled (a game stopped because of a caught cheater is still valid);
 - `warnings`: checks it couldn't do.
 
-**Noise:** `‖s_T‖ ≤ n`. For n=6 and t=4, `‖S‖ ≤ 120`. Flooding adds C(n,t−1)·2³². The measured total is far below the 2⁶⁰ (q/4) decryption limit.
+**Noise:** each `s_i` is ternary, so `‖S‖ ≤ n`. Flooding adds n·2³². The measured total is far below the 2⁶⁰ (q/4) decryption limit.
 
 ## Tests
 
@@ -236,26 +225,18 @@ The report has three lists:
 - misuse, which raises `RuleError` (drawing before the shuffle, shuffling twice, revealing a card that isn't on top, ...);
 - verifier rules: revealing another player's card, drawing before everyone shuffled.
 
-`tests/test_sharing.py` checks the access structure for every n ≤ 7:
-- any t players cover all pieces;
-- every (t−1)-set misses exactly its own piece;
-- each piece is assigned to an active holder.
-
-`tests/test_threshold.py` checks:
-- every t-subset opens every card;
-- every (t−1)-subset fails, even when it uses every piece it holds;
-- pieces are short, and the piece keys are consistent;
+`tests/test_keys.py` checks:
+- all players together open every card, and leaving out any single player's partial fails;
+- keys are short and the joint key is consistent;
+- decryption noise is far below the limit;
 - the transcript hash chain detects tampering.
 
 It also checks that these cheating attempts are caught:
-- a forged partial (shifted by q/2);
+- a forged partial (shifted by q/2), in a reveal and in a draw;
 - a partial replayed at another position;
-- a forged partial in a private draw;
+- decrypting with a different secret than the published key;
 - lying about a revealed card;
-- a garbled private delivery (complaint resolved);
-- an inconsistent contribution (dealer disqualified, key generation restarts without them);
-- a key proof reused for a different key (disqualified, restart);
-- too many disqualifications to keep t players.
+- a key proof for a different key (setup stops).
 
 `tests/test_verifier.py` checks that honest games verify, with the full audit, unfinished, and after save/load.
 
@@ -263,11 +244,11 @@ It also checks that each of these is caught and blamed on the right player:
 - an edited event;
 - a forger who rebuilds the whole hash chain;
 - a swapped blob;
-- lying about a hand at the reveal;
-- revealing secrets that don't match;
-- an unjustified disqualification;
-- the wrong holder answering for a piece;
-- a skipped card.
+- a missing partial;
+- lying about a draw at the end;
+- revealing a secret key that doesn't match;
+- a skipped card;
+- a rejected key, logged as evidence.
 
 Separately, it checks that the exact audit catches a 2⁴⁰ deviation.
 
@@ -279,12 +260,11 @@ Fast tests use `FakeShuffler` (re-randomize and reverse, no proof) with `Table(v
 
 ## Limitations and next steps
 
-- **Collusion:** with t < n, **any t players together can read every card**, including hands. The default is t = n.
 - **Single process.** Broadcast and private channels are simulated. A networked version needs:
   - signed messages (ML-DSA);
-  - ML-KEM encryption for piece delivery;
+  - ML-KEM encryption for the partials sent to the drawer;
   - a broadcast channel.
-- **Simplified instruction set.** No reshuffle, discard, private peeks, passing cards or dropouts. The full version with those primitives is on the `main` branch.
+- **Simplified instruction set.** No reshuffle, discard, private peeks, passing cards, dropouts or t-of-n thresholds: if a player stops responding, no card can be opened. The full version with those features is on the `main` branch.
 - **Proofs are approximate.** The key and partial proofs have relaxed soundness: a cheater can only deviate by noise around 2⁵⁰, far too little to change a card bit (that takes about 2⁶¹).
 - **Shuffle soundness.** ilmx's shuffle soundness has not been formally re-checked against the 2025 NTT-slot-splicing attack (ePrint 2025/658). ilmx proves every committed permutation entry has degree < 4, which forces one permutation across all NTT slots and appears to block the attack, but this hasn't been formally confirmed.
 - **Fixed shuffle size.** Each shuffle handles exactly `deck_size` cards, set at compile time (`PQMX_NV`), with one library per size. That's why there's only one shuffle per game in this version.

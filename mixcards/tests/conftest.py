@@ -21,9 +21,9 @@ def bump(poly: bytes, index: int, amount: int) -> bytes:
     return x.tobytes()
 
 
-def make_table(n: int, t: int, deck: int = DECK, shuffle: bool = True, **kw) -> Table:
+def make_table(n: int, deck: int = DECK, shuffle: bool = True, **kw) -> Table:
     """A set-up table with fast fake shuffles (see mixcards.testing)."""
-    return fast_table(n, t, deck_size=deck, shuffle=shuffle, **kw)
+    return fast_table(n, deck_size=deck, shuffle=shuffle, **kw)
 
 
 def card_at(tb: Table, pos: int) -> int:
@@ -33,5 +33,5 @@ def card_at(tb: Table, pos: int) -> int:
 
 
 @pytest.fixture
-def table43():
-    return make_table(4, 3)
+def table3():
+    return make_table(3)
