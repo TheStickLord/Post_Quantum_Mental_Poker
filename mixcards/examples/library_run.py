@@ -64,6 +64,7 @@ class Game:
         self.tb = Table(players=players, deck_size=deck, values=values)
         self.score = {p: 0 for p in range(players)}
         self.hidden: dict[int, int] = {}          # player -> hidden card id
+        self.times: dict[str, list[float]] = {}   # step -> durations, for the summary
 
     # ------------------------------------------------------------------ io
     def prompt(self, text: str) -> str:
@@ -72,19 +73,29 @@ class Game:
         except EOFError:
             raise Quit from None
 
+    def timed(self, step: str, fn, *args):
+        """Run one library call, record how long it took, and return (result, seconds)."""
+        t0 = time.perf_counter()
+        result = fn(*args)
+        dt = time.perf_counter() - t0
+        self.times.setdefault(step, []).append(dt)
+        return result, dt
+
     # ---------------------------------------------------------------- game
     def setup(self):
         tb = self.tb
         self.out(f"Library Run: {tb.n} players. Every card needs a decryption share from all {tb.n}.")
-        self.out("Setting up the shared key ...")
-        tb.setup()
-        t0 = time.time()
+        self.out("Setting up the shared key ...", end="", flush=True)
+        _, dt = self.timed("setup (keys + key proofs)", tb.setup)
+        self.out(f" {dt:.2f} s")
         self.out("Everyone shuffles the library and proves it ...", end="", flush=True)
-        tb.shuffle()
-        self.out(f" {time.time() - t0:.1f} s")
+        _, dt = self.timed("shuffle (all players, with proofs)", tb.shuffle)
+        self.out(f" {dt:.1f} s")
         for p in range(tb.n):
-            [self.hidden[p]] = tb.draw(p)
-        self.out(f"Everyone has drawn one hidden card. {len(tb.deck)} cards left in the library.\n")
+            [self.hidden[p]], _ = self.timed("draw (hidden card)", tb.draw, p)
+        dts = self.times["draw (hidden card)"]
+        self.out(f"Everyone has drawn one hidden card ({sum(dts) / len(dts):.2f} s each). "
+                 f"{len(tb.deck)} cards left in the library.\n")
 
     def turn(self, p: int):
         tb = self.tb
@@ -105,9 +116,9 @@ class Game:
             if cmd != "r":
                 self.out("  type r, s, h, q or ?")
                 continue
-            v = tb.reveal()                       # top card of the library, opened for everyone
+            v, dt = self.timed("reveal (top of the library)", tb.reveal)   # opened for everyone
             left = len(tb.deck)
-            label = standard_label(v)
+            label = f"{standard_label(v)} ({dt:.2f} s)"
             if any(suit(x) == suit(v) for x in run):
                 self.out(f"  revealed {label}: that suit is already in your run, BUST!")
                 if not self.use_hidden(p, v):
@@ -145,7 +156,7 @@ class Game:
             return False
         if self.prompt("  reveal your hidden card to try to cancel the bust? [y/n]: ") != "y":
             return False
-        v = self.tb.reveal(card)
+        v, _ = self.timed("reveal (hidden card)", self.tb.reveal, card)
         del self.hidden[p]
         if suit(v) == suit(bust_value):
             self.out(f"  hidden card {standard_label(v)} matches the suit: bust cancelled!")
@@ -177,10 +188,15 @@ class Game:
         winners = [p for p, s in self.score.items() if s == top]
         self.out(f"  winner: player {winners[0]}" if len(winners) == 1 else f"  tie: players {winners}")
         if not tb.ended:
-            tb.end()
+            self.timed("end (publish draws + secret keys)", tb.end)
         self.out("\nIndependent verification of the whole game:")
-        self.report = verify_transcript(tb.t_log)
+        self.report, _ = self.timed("verify (every proof, shuffles included)", verify_transcript, tb.t_log)
         self.out(self.report.summary())
+        self.out(f"\ntiming ({tb.n} players, {tb.deck_size} cards):")
+        for step, dts in self.times.items():
+            avg = f"   avg {sum(dts) / len(dts):.2f} s" if len(dts) > 1 else ""
+            self.out(f"  {sum(dts):7.2f} s  {len(dts):3d} x  {step}{avg}")
+        self.out(f"  {sum(map(sum, self.times.values())):7.2f} s  total (not counting time spent typing)")
 
 
 def main(argv=None, ask=input, out=print, clear=None) -> Game:
