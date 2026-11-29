@@ -112,11 +112,9 @@ class Player:
 
 class Table:
     def __init__(self, players: int, deck_size: int = 8, values: list[int] | None = None,
-                 player_cls=None, verify_shuffles: bool = True):
-        # verify_shuffles=False is for fast tests and demos only (see mixcards.testing); it is insecure.
+                 player_cls=None):
         if players < 2:
             raise ValueError("need at least 2 players")
-        self.verify_shuffles = verify_shuffles
         self.n = players
         self.native = load(deck_size)
         self.deck_size = deck_size
@@ -253,7 +251,7 @@ class Table:
             ctx = self.ctx("shuffle", p.idx)
             deck_in = b"".join(self.cts[c] for c in ids)
             out, proof = p.shuffle(self.pk, deck_in, ctx)
-            if self.verify_shuffles and not self.native.shuffle_verify(self.pk, deck_in, out, ctx, proof):
+            if not self.native.shuffle_verify(self.pk, deck_in, out, ctx, proof):
                 self._reject(p.idx, "shuffle proof rejected", "shuffle_rejected",
                              deck=log.put(out), proof=log.put(proof))
             ct = self.native.sizes.ct

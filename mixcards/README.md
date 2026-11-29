@@ -41,7 +41,6 @@ mixcards/                   this repository (our code only)
 ├─ mixcards/                the Python package
 │  ├─ native.py             ctypes bindings (bytes in, bytes out); refuses unpatched builds
 │  ├─ table.py              Player, Table: joint key, shuffle / draw / reveal, end
-│  ├─ testing.py            fast INSECURE fake shuffles for tests and prototyping
 │  ├─ transcript.py         hash-chained events + content-addressed blobs; save/load (no pickle)
 │  ├─ verifier.py           independent replay of a whole game from its transcript
 │  ├─ cards.py              card value <-> 512-byte plaintext
@@ -66,7 +65,7 @@ You need:
 
 ```bash
 python native/build.py            # fetch + patch ilmx, build deck sizes 4, 8, 52, run checks
-pip install -e ".[test]"          # installs mixcards (+ pytest, numpy for the tests)
+pip install -e ".[test]"          # installs mixcards (+ pytest and numpy for the tests)
 ```
 
 `native/build.py 10 20` builds other deck sizes. It **stops with an error** rather than
@@ -86,14 +85,12 @@ To start over, delete `vendor/` and `mixcards/_lib/`, then rerun the script.
 ## Running
 
 ```bash
-python -m pytest -m "not slow"            # ~30 s, fake shuffles
-python -m pytest -m slow                  # ~5 min, real shuffle proofs
-python examples/demo.py -n 3 -t 2 --deck 8 --save game.mxt
+python -m pytest                          # whole suite, real shuffle proofs (several minutes)
+python -m pytest tests/test_keys.py       # just the key and decryption tests (seconds)
+python examples/high_card.py              # the smallest complete game (~1-2 min)
+python examples/demo.py -n 3 --save game.mxt
 mixcards verify game.mxt                  # rechecks everything, incl. shuffle proofs
-python examples/demo.py --fast --deck 52  # fake shuffles (INSECURE), seconds
-python examples/high_card.py --fast       # the smallest complete game
-python examples/high_card.py              # the same with real shuffle proofs (~1 min)
-python examples/library_run.py --fast     # play Library Run in the terminal
+python examples/library_run.py --deck 8   # play Library Run in the terminal
 ```
 
 ```python
@@ -124,7 +121,6 @@ Commands: `r` reveal, `s` stop, `h` look at your hidden card, `q` quit (ends the
 **Every player is needed to open a card** (n-of-n), so no group of players can peek at a card without the rest.
 
 ```bash
-python examples/library_run.py --fast              # instant, fake shuffles (INSECURE)
 python examples/library_run.py -n 3 --deck 8       # real proofs, ~17 s per player per shuffle
 python examples/library_run.py --save run.mxt      # 52 cards, real proofs (~2 min per player per shuffle)
 mixcards verify run.mxt
@@ -160,8 +156,6 @@ tb.end()
 
 There is no reshuffle, discard or dropout handling in this version: one shuffle per game,
 and the game is over when the deck is used up (start a new `Table` for the next hand).
-
-**Fast mode for prototyping.** `mixcards.testing.fast_table(...)` sets up a table whose shuffles are fake (re-randomize and reverse, no proof). It's **insecure**, because the card order is predictable. Everything else is real: keys, every decryption proof, the transcript. Verify those games with `verify_transcript(t, check_shuffles=False)`.
 
 ## How the shared secret works
 
@@ -218,45 +212,40 @@ The report has three lists:
 
 ## Tests
 
-`tests/test_ilmx_fixes.py` checks that every fix in CHANGES_TO_ILMX.md is present in `vendor/ilmx` and in the built library. It also checks, in a slow test, that a shuffle proof is rejected under a different game context.
+`tests/test_ilmx_fixes.py` checks that every fix in CHANGES_TO_ILMX.md is present in `vendor/ilmx` and in the built library. It also checks that a shuffle proof is rejected under a different game context.
 
-`tests/test_primitives.py` covers the three primitives:
-- honest use, with the full end-of-game verification;
-- misuse, which raises `RuleError` (drawing before the shuffle, shuffling twice, revealing a card that isn't on top, ...);
-- verifier rules: revealing another player's card, drawing before everyone shuffled.
+Every shuffle in the tests is a real ilmx shuffle with a real proof. Tests that don't need
+a shuffled deck don't shuffle, so they finish in seconds.
 
-`tests/test_keys.py` checks:
+`tests/test_keys.py` (seconds; cards are real encryptions under the joint key, not shuffled) checks:
 - all players together open every card, and leaving out any single player's partial fails;
 - keys are short and the joint key is consistent;
-- decryption noise is far below the limit;
-- the transcript hash chain detects tampering.
+- decryption noise is far below the limit, and the exact audit catches a 2⁴⁰ deviation;
+- the transcript hash chain detects tampering;
+- drawing or revealing before the shuffle is refused.
 
 It also checks that these cheating attempts are caught:
-- a forged partial (shifted by q/2), in a reveal and in a draw;
+- a forged partial (shifted by q/2), in a draw and in a reveal;
 - a partial replayed at another position;
 - decrypting with a different secret than the published key;
-- lying about a revealed card;
-- a key proof for a different key (setup stops).
+- a key proof for a different key (setup stops, and the verifier confirms the evidence).
 
-`tests/test_verifier.py` checks that honest games verify, with the full audit, unfinished, and after save/load.
+`tests/test_game.py` (real shuffles, a few minutes) plays one honest 2-player game and checks:
+- the shuffle, draw and reveal results, and that a drawn card stays private;
+- that the whole game verifies, every shuffle proof included, before and after save/load.
 
-It also checks that each of these is caught and blamed on the right player:
+On copies of that game's transcript, it checks that each of these is caught and blamed on the right player:
 - an edited event;
 - a forger who rebuilds the whole hash chain;
 - a swapped blob;
 - a missing partial;
-- lying about a draw at the end;
-- revealing a secret key that doesn't match;
-- a skipped card;
-- a rejected key, logged as evidence.
+- drawing a card that isn't on top;
+- revealing another player's card;
+- lying about a draw, or revealing the wrong secret key, at the end.
 
-Separately, it checks that the exact audit catches a 2⁴⁰ deviation.
+It also checks the rules (`RuleError` for shuffling twice, drawing too many, revealing a card that isn't on top, ...), a false claim about a revealed card, and a shuffle that duplicates a card (rejected, and confirmed by the verifier).
 
-`tests/test_game.py` (slow) uses real shuffles:
-- a full game, verified including all shuffle proofs;
-- a shuffle that duplicates a card, which is rejected and confirmed by the verifier.
-
-Fast tests use `FakeShuffler` (re-randomize and reverse, no proof) with `Table(verify_shuffles=False)`, and are verified with `check_shuffles=False`.
+`tests/test_library_run.py` plays one scripted game of Library Run with real proofs.
 
 ## Limitations and next steps
 

@@ -5,10 +5,10 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "mixcards"
 version = "0.1.0"
-description = "Threshold (t-of-n) mental card games on the ilmx lattice mix-net: shuffle, deal and reveal with zero-knowledge proofs"
+description = "Mental card games on the ilmx lattice mix-net: shuffle, draw and reveal with zero-knowledge proofs"
 readme = "README.md"
 requires-python = ">=3.9"
-dependencies = ["numpy>=1.21"]   # used by mixcards.testing (fast mode in the examples)
+dependencies = []
 classifiers = [
     "Programming Language :: Python :: 3",
     "Topic :: Security :: Cryptography",
@@ -19,7 +19,7 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
-test = ["pytest>=7"]
+test = ["pytest>=7", "numpy>=1.21"]   # numpy: tests edit polynomials to simulate cheaters
 
 [project.scripts]
 mixcards = "mixcards.__main__:main"
@@ -33,4 +33,3 @@ mixcards = ["_lib/*.dll", "_lib/*.so", "_lib/*.dylib"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-markers = ["slow: full games with real shuffle proofs (minutes)"]

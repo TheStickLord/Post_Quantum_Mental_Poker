@@ -1,4 +1,4 @@
-"""Verify a saved game:  python -m mixcards verify game.mxt [--skip-shuffles]"""
+"""Verify a saved game:  python -m mixcards verify game.mxt"""
 
 import argparse
 import sys
@@ -16,14 +16,13 @@ def main(argv=None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     v = sub.add_parser("verify", help="recheck a saved transcript")
     v.add_argument("path")
-    v.add_argument("--skip-shuffles", action="store_true", help="do not recheck shuffle proofs (fast)")
     args = ap.parse_args(argv)
     try:
         transcript = Transcript.load(args.path)
     except (OSError, ValueError) as e:
         print(f"cannot read transcript: {e}")
         return 2
-    report = verify_transcript(transcript, check_shuffles=not args.skip_shuffles)
+    report = verify_transcript(transcript)
     print(report.summary())
     return 0 if report.ok else 1
 

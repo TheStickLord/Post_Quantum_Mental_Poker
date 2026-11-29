@@ -18,9 +18,9 @@ Rules
 
 Commands on your turn:  r = reveal   s = stop   h = look at hidden card   q = quit game   ? = help
 
-    python examples/library_run.py                  # 2 players, 52 cards, real shuffle proofs
+    python examples/library_run.py                  # 2 players, 52 cards (about 2 min per shuffle)
+    python examples/library_run.py --deck 8         # 8 cards: much quicker shuffles
     python examples/library_run.py -n 3 --rounds 2
-    python examples/library_run.py --fast           # instant fake shuffles (INSECURE), for trying it out
     python examples/library_run.py --save run.mxt   # then: python -m mixcards verify run.mxt
 """
 
@@ -34,8 +34,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from mixcards import CheatDetected, Player, Table, standard_label, verify_transcript  # noqa: E402
-from mixcards.testing import FakeShuffler  # noqa: E402
+from mixcards import CheatDetected, Table, standard_label, verify_transcript  # noqa: E402
 
 SUITS = "♠♥♦♣"
 
@@ -57,14 +56,12 @@ class LibraryEmpty(Exception):
 
 
 class Game:
-    def __init__(self, players: int, rounds: int, fast: bool, deck: int, ask=input, out=print, clear=None):
+    def __init__(self, players: int, rounds: int, deck: int, ask=input, out=print, clear=None):
         self.ask, self.out = ask, out
         self.clear = clear or (lambda: os.system("cls" if os.name == "nt" else "clear"))
         self.rounds = rounds
-        self.fast = fast
         values = list(range(52)) if deck == 52 else [v * (52 // deck) for v in range(deck)]
-        self.tb = Table(players=players, deck_size=deck, values=values,
-                        player_cls=FakeShuffler if fast else Player, verify_shuffles=not fast)
+        self.tb = Table(players=players, deck_size=deck, values=values)
         self.score = {p: 0 for p in range(players)}
         self.hidden: dict[int, int] = {}          # player -> hidden card id
 
@@ -79,12 +76,10 @@ class Game:
     def setup(self):
         tb = self.tb
         self.out(f"Library Run: {tb.n} players. Every card needs a decryption share from all {tb.n}.")
-        if self.fast:
-            self.out("FAST MODE: shuffles are fake and unproven; the card order is predictable.\n")
         self.out("Setting up the shared key ...")
         tb.setup()
         t0 = time.time()
-        self.out(f"Everyone shuffles the library{'' if self.fast else ' and proves it'} ...", end="", flush=True)
+        self.out("Everyone shuffles the library and proves it ...", end="", flush=True)
         tb.shuffle()
         self.out(f" {time.time() - t0:.1f} s")
         for p in range(tb.n):
@@ -184,7 +179,7 @@ class Game:
         if not tb.ended:
             tb.end()
         self.out("\nIndependent verification of the whole game:")
-        self.report = verify_transcript(tb.t_log, check_shuffles=not self.fast)
+        self.report = verify_transcript(tb.t_log)
         self.out(self.report.summary())
 
 
@@ -197,13 +192,11 @@ def main(argv=None, ask=input, out=print, clear=None) -> Game:
     ap.add_argument("-n", "--players", type=int, default=2, choices=[2, 3, 4])
     ap.add_argument("--rounds", type=int, default=3)
     ap.add_argument("--deck", type=int, default=52, choices=[8, 52])
-    ap.add_argument("--fast", action="store_true", help="fake shuffles without proofs (INSECURE, for trying it out)")
     ap.add_argument("--save", metavar="PATH", help="save the game transcript (check with: python -m mixcards verify PATH)")
     args = ap.parse_args(argv)
-    if not args.fast:
-        per = 130 if args.deck == 52 else 17
-        out(f"(real shuffle proofs: about {per} s per player; use --fast to skip)")
-    game = Game(args.players, args.rounds, args.fast, args.deck, ask=ask, out=out, clear=clear)
+    per = 130 if args.deck == 52 else 17
+    out(f"(shuffle proofs take about {per} s per player)")
+    game = Game(args.players, args.rounds, args.deck, ask=ask, out=out, clear=clear)
     game.play()
     if args.save:
         game.tb.t_log.save(args.save)

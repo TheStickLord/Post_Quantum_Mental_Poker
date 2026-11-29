@@ -66,8 +66,8 @@ class _Stop(Exception):
 
 
 class Verifier:
-    def __init__(self, t: Transcript, check_shuffles: bool = True):
-        self.t, self.check_shuffles = t, check_shuffles
+    def __init__(self, t: Transcript):
+        self.t = t
         self.r = Report()
 
     # ------------------------------------------------------------- helpers
@@ -241,10 +241,9 @@ class Verifier:
 
     def on_shuffle(self, ev, deck, proof):
         deck_in, out, ctx = self._shuffle_turn(ev, deck)
-        if self.check_shuffles:
-            self.r.checked["shuffle proof"] += 1
-            if not self.nat.shuffle_verify(self.pk, deck_in, out, ctx, self.blob(proof, "shuffle proof")):
-                self.err(ev.player, "shuffle proof does not verify", fatal=True)
+        self.r.checked["shuffle proof"] += 1
+        if not self.nat.shuffle_verify(self.pk, deck_in, out, ctx, self.blob(proof, "shuffle proof")):
+            self.err(ev.player, "shuffle proof does not verify", fatal=True)
         ct = self.nat.sizes.ct
         self.cts = [out[j * ct:(j + 1) * ct] for j in range(self.deck_size)]
         self.shuffled_by.append(ev.player)
@@ -357,5 +356,6 @@ class Verifier:
             self.err(None, "known cards are not distinct cards of the deck")
 
 
-def verify_transcript(t: Transcript, check_shuffles: bool = True) -> Report:
-    return Verifier(t, check_shuffles).run()
+def verify_transcript(t: Transcript) -> Report:
+    """Recheck a whole game, every proof included."""
+    return Verifier(t).run()

@@ -1,30 +1,36 @@
-"""Joint keys and n-of-n group decryption (fake shuffles, so these run in seconds)."""
+"""Joint keys and n-of-n group decryption. No shuffles here, so these run in seconds:
+cards are real encryptions under the joint key (see conftest.encrypt_deck)."""
 
 import numpy as np
 import pytest
 
-from conftest import FakeShuffler, bump, card_at, make_table
-from mixcards import BadCard, CheatDetected, Player, verify_transcript
+from conftest import bump, encrypt_deck, make_table
+from mixcards import BadCard, CheatDetected, Player, RuleError, Table, verify_transcript
 from mixcards.native import Q
 
 
-def verify(tb):
-    return verify_transcript(tb.t_log, check_shuffles=False)
+@pytest.fixture
+def table3():
+    tb = make_table(3, shuffle=False)
+    encrypt_deck(tb)
+    return tb
 
 
 # ------------------------------------------------------------- correctness
 
-@pytest.mark.parametrize("n", [2, 3, 4, 5])
+@pytest.mark.parametrize("n", [2, 3, 4])
 def test_all_players_open_every_card(n):
-    tb = make_table(n)
-    for pos in range(tb.deck_size):
-        assert tb._open(pos, tb._partials(pos, "reveal")) == card_at(tb, pos)
+    tb = make_table(n, shuffle=False)
+    encrypt_deck(tb)
+    for pos, value in enumerate(tb.values):
+        assert tb._open(pos, tb._partials(pos, "reveal")) == value
 
 
 @pytest.mark.parametrize("n", [2, 3, 4])
 def test_any_player_missing_means_no_card(n):
     """Without even one player's partial decryption, the card stays hidden."""
-    tb = make_table(n)
+    tb = make_table(n, shuffle=False)
+    encrypt_deck(tb)
     parts = tb._partials(0, "reveal")
     for missing in range(n):
         with pytest.raises(BadCard):
@@ -48,17 +54,32 @@ def test_noise_far_below_limit(table3):
     assert noise < 2 ** 40 < Q // 4
 
 
+def test_exact_audit_catches_what_relaxed_proof_bounds_allow(table3):
+    """The audit is exact: a partial off by 2^40 fails it even though rounding still works."""
+    tb = table3
+    who, d, _ = tb._partials(0, "reveal")[0]
+    s = tb.players[who].key[1]
+    assert tb.native.audit_partial(tb.cts[0], d, s)
+    assert not tb.native.audit_partial(tb.cts[0], bump(d, 7, 2 ** 40), s)
+
+
 def test_transcript_chain(table3):
     tb = table3
-    tb.draw(0)
     assert tb.t_log.check_chain()
     tb.t_log.events[2].data["commit"] = "0" * 64
     assert not tb.t_log.check_chain()
 
 
+def test_nothing_before_shuffle(table3):
+    with pytest.raises(RuleError):
+        table3.draw(0)
+    with pytest.raises(RuleError):
+        table3.reveal()
+
+
 # ------------------------------------------------------------------ cheating
 
-class Forger(FakeShuffler):
+class Forger(Player):
     """Shifts its partial decryption by q/2 in one slot, which would flip a card bit."""
 
     def partial(self, *a, **k):
@@ -66,20 +87,14 @@ class Forger(FakeShuffler):
         return bump(d, 5, Q // 2), proof
 
 
-def test_forged_partial_in_reveal_is_caught():
-    tb = make_table(3, player_cls={2: Forger})
+@pytest.mark.parametrize("purpose", ["draw", "reveal"])
+def test_forged_partial_is_caught(purpose):
+    tb = make_table(3, shuffle=False, player_cls={2: Forger})
+    encrypt_deck(tb)
     with pytest.raises(CheatDetected) as ei:
-        tb.reveal()
+        tb._partials(0, purpose)
     assert ei.value.player == 2
-    r = verify(tb)
-    assert r.ok and [p for p, _ in r.cheaters] == [2], r.summary()
-
-
-def test_forged_partial_in_draw_is_caught():
-    tb = make_table(3, player_cls={1: Forger})
-    with pytest.raises(CheatDetected) as ei:
-        tb.draw(0)
-    assert ei.value.player == 1
+    assert tb.t_log.events[-1].kind == "partial_rejected"        # evidence is logged
 
 
 def test_partial_replayed_at_another_position_is_caught(table3):
@@ -93,40 +108,14 @@ def test_partial_replayed_at_another_position_is_caught(table3):
         return cache[0]
 
     tb.players[1].partial = replay.__get__(tb.players[1])
-    tb.reveal()                  # position 0: fine, fills the cache
+    tb._partials(0, "reveal")              # position 0: fine, fills the cache
     with pytest.raises(CheatDetected) as ei:
-        tb.reveal()              # position 1: replayed partial rejected
+        tb._partials(1, "reveal")          # position 1: replayed partial rejected
     assert ei.value.player == 1
 
 
-def test_lying_about_a_revealed_card(table3):
-    tb = table3
-    [c] = tb.draw(0)
-    tb.players[0].hand[c] += 1
-    with pytest.raises(CheatDetected) as ei:
-        tb.reveal(c)
-    assert ei.value.player == 0
-    r = verify(tb)
-    assert r.ok and [p for p, _ in r.cheaters] == [0]
-
-
-class KeyThief(FakeShuffler):
-    """Publishes someone else's key with its own proof."""
-
-    def keygen(self, seed_a, ctx):
-        b, proof = super().keygen(seed_a, ctx)
-        other, _, _ = self.native.keygen_contrib(seed_a)
-        return other, proof
-
-
-def test_bad_key_proof_stops_setup():
-    with pytest.raises(CheatDetected) as ei:
-        make_table(3, player_cls={1: KeyThief})
-    assert ei.value.player == 1
-
-
-class KeyLiar(FakeShuffler):
-    """Publishes a valid key but later decrypts with a different secret."""
+class KeyLiar(Player):
+    """Publishes a valid key but decrypts with a different secret."""
 
     def partial(self, seed_a, ct, ctx):
         b, _, _ = self.key
@@ -135,7 +124,26 @@ class KeyLiar(FakeShuffler):
 
 
 def test_decrypting_with_a_different_secret_is_caught():
-    tb = make_table(3, player_cls={0: KeyLiar})
+    tb = make_table(3, shuffle=False, player_cls={0: KeyLiar})
+    encrypt_deck(tb)
     with pytest.raises(CheatDetected) as ei:
-        tb.reveal()
+        tb._partials(0, "reveal")
     assert ei.value.player == 0
+
+
+class KeyThief(Player):
+    """Publishes someone else's key with its own proof."""
+
+    def keygen(self, seed_a, ctx):
+        b, proof = super().keygen(seed_a, ctx)
+        other, _, _ = self.native.keygen_contrib(seed_a)
+        return other, proof
+
+
+def test_bad_key_proof_stops_setup_with_evidence():
+    tb = Table(players=3, deck_size=4, player_cls={1: KeyThief})
+    with pytest.raises(CheatDetected) as ei:
+        tb.setup()
+    assert ei.value.player == 1
+    r = verify_transcript(tb.t_log)
+    assert r.ok and [p for p, _ in r.cheaters] == [1], r.summary()

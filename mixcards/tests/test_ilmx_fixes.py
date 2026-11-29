@@ -77,7 +77,6 @@ def test_wrapper_B_does_not_use_biased_shuffle():
     assert "unbiased Fisher-Yates" in api
 
 
-@pytest.mark.slow
 def test_wrapper_A_shuffle_proof_is_bound_to_its_context():
     """A valid proof for one game/turn context is rejected under any other context."""
     from mixcards import encode_card

@@ -1,8 +1,7 @@
 """Play a short game from the command line, using only shuffle, draw and reveal.
 
-    python examples/demo.py                     # 4 players, 8-card deck
-    python examples/demo.py -n 5 --deck 52
-    python examples/demo.py --fast              # fake shuffles without proofs (INSECURE, seconds)
+    python examples/demo.py -n 3                # 3 players, 8-card deck (a few minutes)
+    python examples/demo.py -n 2 --deck 52      # 52 cards (about 2 minutes per shuffle)
     python examples/demo.py --save game.mxt     # then: python -m mixcards verify game.mxt
 """
 
@@ -13,8 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from mixcards import Player, Table, standard_label, verify_transcript  # noqa: E402
-from mixcards.testing import FakeShuffler  # noqa: E402
+from mixcards import Table, standard_label, verify_transcript  # noqa: E402
 
 
 def main():
@@ -25,24 +23,20 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("-n", "--players", type=int, default=4)
     ap.add_argument("--deck", type=int, default=8, choices=[4, 8, 52])
-    ap.add_argument("--fast", action="store_true", help="fake shuffles without proofs (INSECURE, for demos)")
     ap.add_argument("--save", metavar="PATH", help="save the transcript for python -m mixcards verify")
     args = ap.parse_args()
 
     values = list(range(args.deck)) if args.deck == 52 else list(range(0, 52, 52 // args.deck))[:args.deck]
-    tb = Table(players=args.players, deck_size=args.deck, values=values,
-               player_cls=FakeShuffler if args.fast else Player, verify_shuffles=not args.fast)
+    tb = Table(players=args.players, deck_size=args.deck, values=values)
     print(f"{tb.n} players; every one of them is needed to open a card")
 
     t0 = time.time()
     tb.setup()
     print(f"key generation: {time.time() - t0:.2f} s")
 
-    if args.fast:
-        print("FAST MODE: shuffles are fake and unproven; card order is predictable")
     t0 = time.time()
     tb.shuffle()
-    print(f"players {tb.shuffled_by} shuffled{'' if args.fast else ' + proofs verified'}: {time.time() - t0:.1f} s")
+    print(f"players {tb.shuffled_by} shuffled + proofs verified: {time.time() - t0:.1f} s")
 
     each = min(2, (tb.deck_size - 1) // tb.n)
     if each < 1:
@@ -59,7 +53,7 @@ def main():
     print(f"transcript: {len(tb.t_log.events)} events, hash chain ok = {tb.t_log.check_chain()}")
     tb.end()
     t0 = time.time()
-    report = verify_transcript(tb.t_log, check_shuffles=not args.fast)
+    report = verify_transcript(tb.t_log)
     print(f"independent verification ({time.time() - t0:.1f} s):")
     print(report.summary())
     if args.save:
