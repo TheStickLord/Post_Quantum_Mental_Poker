@@ -10,20 +10,15 @@ exactly as the table does (see table.py), and checks:
   - complaint answers are checked;
   - every disqualification is *justified*;
   - the piece keys, joint key and starting deck are recomputed.
-* **Shuffles:**
-  - every active player shuffles each pile once per round, in turn order, before anyone draws from it;
-  - each ilmx shuffle proof verifies on the previous ciphertexts;
-  - a reshuffle gathers exactly the cards it claims, and its dummy padding is recomputed.
-* **Card moves and reveals:** each primitive is only used where the rules allow it.
-  - Only the owner shows, plays, gives or reveals a hand card.
-  - Draws come from the top of a fully shuffled pile.
-  - Only face-down cards outside hands are flipped.
-  - Dummies are thrown away.
-  - Each piece is answered by the holder the deterministic rule picks for the active set at that moment.
-  - Every public partial proof verifies, and logged values and claims match the decryption.
+* **shuffle:** every player shuffles exactly once, in seat order, before any card is
+  drawn or revealed, and each ilmx shuffle proof verifies on the previous ciphertexts.
+* **draw:** always the top card of the deck, decrypted for the drawer only, with each
+  piece answered by the holder the deterministic rule picks.
+* **reveal:** either the top card of the deck or a card from the revealing player's own
+  hand; every partial proof verifies, and the logged value and the owner's claim match
+  the decryption.
 * **End:**
-  - what each player claims to have seen privately is checked against the partials committed at the time;
-  - nobody kept a dummy;
+  - what each player claims to have drawn is checked against the partials committed at the time;
   - revealed contributions match their keys exactly;
   - every partial passes the exact audit (``d_T - u*s_T`` is flooding-sized);
   - all known cards are distinct cards of the deck.
@@ -33,8 +28,7 @@ table accepted, a broken rule, an edited transcript), with the player to blame w
 there is one. ``Report.cheaters`` lists players caught *and correctly handled*:
 justified disqualifications, rejected shuffles or partials with public evidence, and
 false claims about a card. A game can be valid and still have cheaters.
-``Report.warnings`` lists checks that could not be done, e.g. because a player left
-before the end-of-game reveal.
+``Report.warnings`` lists checks that could not be done, e.g. a game with no end event.
 """
 
 from __future__ import annotations
@@ -45,7 +39,7 @@ from dataclasses import dataclass, field
 from .cards import BadCard, decode_card, encode_card
 from .native import load, piece_bits
 from .sharing import NotEnoughPlayers, ReplicatedScheme
-from .table import DUMMY_BASE, DUMMY_CLAIM, PUBLIC_ZONES, derive_seed_a, game_ctx, is_dummy
+from .table import MAX_VALUE, derive_seed_a, game_ctx
 from .transcript import Transcript, h
 
 
@@ -112,14 +106,12 @@ class Verifier:
         self.zones.setdefault(to, []).append(card)
         self.zone_of[card] = to
 
-    def top(self, pile_zone, where):
-        """The top card of a fully shuffled draw pile; marks the round as drawn."""
-        pile = pile_zone[5:]
-        r = self.rounds.get(pile)
-        if r is None or not r["shufflers"] or not self.active <= set(r["shufflers"]):
-            self.err(None, f"{where}: pile {pile!r} drawn before every active player shuffled it", fatal=True)
-        r["drawn"] = True
-        return self.zones[pile_zone][0]
+    def top(self, where):
+        """The top card of the shuffled deck."""
+        if not self.shuffled_by or self.shuffled_by != sorted(self.active):
+            self.err(None, f"{where}: deck used before every player shuffled it", fatal=True)
+        self.started = True
+        return self.zones["deck"][0] if self.zones["deck"] else None
 
     def check_assignment(self, partials, prefer, where):
         try:
@@ -184,11 +176,9 @@ class Verifier:
         return self.r
 
     # ---------------------------------------------------------- setup events
-    def on_game(self, ev, game_id, seats, t, deck, values, dummy_base):
-        if dummy_base != DUMMY_BASE:
-            self.err(None, "unsupported dummy encoding", fatal=True)
+    def on_game(self, ev, game_id, seats, t, deck, values):
         self.game_id, self.seats, self.deck_size, self.values = game_id, seats, deck, list(values)
-        if any(is_dummy(v) or v < 0 for v in self.values) or len(set(self.values)) != deck:
+        if any(not 0 <= v < MAX_VALUE for v in self.values) or len(set(self.values)) != deck:
             self.err(None, "invalid card values", fatal=True)
         self.nat = load(deck)
         self.scheme = ReplicatedScheme(seats, t)
@@ -200,8 +190,8 @@ class Verifier:
         self.disqualified_in = None
         self.pk = None
         self.cts = None
-        self.zones, self.zone_of, self.face, self.facedown_owner = {}, {}, {}, {}
-        self.rounds, self.epoch, self.known = {}, {}, {}
+        self.zones, self.zone_of, self.known = {}, {}, {}
+        self.shuffled_by, self.started = [], False
         self.privates, self.private_value = {}, {}
         self.audit_items, self.secrets, self.seen_by = [], {}, {}
 
@@ -319,34 +309,32 @@ class Verifier:
             self.err(None, "starting deck is not the public encoding of the card values", fatal=True)
         self.cts = self.split(want)
         ids = list(range(self.deck_size))
-        self.zones = {"pile:deck": ids}
-        self.zone_of = {c: "pile:deck" for c in ids}
-        self.epoch = {c: 0 for c in ids}
-        self.rounds["deck"] = {"round": 0, "shufflers": [], "drawn": False}
+        self.zones = {"deck": ids}
+        self.zone_of = {c: "deck" for c in ids}
 
-    # --------------------------------------------------------- shuffle events
-    def _shuffle_turn(self, ev, pile, round, turn):
-        r = self.rounds.get(pile)
-        if self.cts is None or r is None or r["round"] != round or r["drawn"] or turn != len(r["shufflers"]) \
-                or ev.player not in self.active or ev.player in r["shufflers"]:
-            self.err(ev.player, f"shuffle of pile {pile!r} out of turn", fatal=True)
-        ids = self.zones[f"pile:{pile}"]
-        return r, ids, b"".join(self.cts[c] for c in ids), self.ctx("shuffle", pile, round, turn, ev.player)
+    # ---------------------------------------------------------- shuffle events
+    def _shuffle_turn(self, ev, turn):
+        order = sorted(self.active)
+        if self.cts is None or self.started or turn != len(self.shuffled_by) or turn >= len(order) \
+                or ev.player != order[turn]:
+            self.err(ev.player, "shuffle out of turn", fatal=True)
+        deck_in = b"".join(self.cts[c] for c in self.zones["deck"])
+        return deck_in, self.ctx("shuffle", turn, ev.player)
 
-    def on_shuffle(self, ev, pile, round, turn, deck, proof):
-        r, ids, deck_in, ctx = self._shuffle_turn(ev, pile, round, turn)
+    def on_shuffle(self, ev, turn, deck, proof):
+        deck_in, ctx = self._shuffle_turn(ev, turn)
         out = self.blob(deck, "shuffled deck")
         pr = self.blob(proof, "shuffle proof")
         if self.check_shuffles:
             self.r.checked["shuffle proof"] += 1
             if not self.nat.shuffle_verify(self.pk, deck_in, out, ctx, pr):
-                self.err(ev.player, f"shuffle proof for pile {pile!r} does not verify", fatal=True)
-        for c, ct in zip(ids, self.split(out)):
+                self.err(ev.player, "shuffle proof does not verify", fatal=True)
+        for c, ct in zip(self.zones["deck"], self.split(out)):
             self.cts[c] = ct
-        r["shufflers"].append(ev.player)
+        self.shuffled_by.append(ev.player)
 
-    def on_shuffle_rejected(self, ev, pile, round, turn, deck, proof, reason):
-        _, _, deck_in, ctx = self._shuffle_turn(ev, pile, round, turn)
+    def on_shuffle_rejected(self, ev, turn, deck, proof, reason):
+        deck_in, ctx = self._shuffle_turn(ev, turn)
         if self.nat.shuffle_verify(self.pk, deck_in, self.blob(deck, "rejected deck"), ctx,
                                    self.blob(proof, "rejected proof")):
             self.err(None, f"player {ev.player}'s shuffle was rejected but its proof is valid")
@@ -354,119 +342,43 @@ class Verifier:
         else:
             self.cheat(ev.player, f"cheating shuffle: {reason}")
 
-    def on_reshuffle(self, ev, pile, round, sources, cards, dummies):
-        if self.cts is None:
-            self.err(None, "reshuffle before the deck exists", fatal=True)
-        if any(s not in PUBLIC_ZONES for s in sources):
-            self.err(None, f"reshuffle from a non-public zone {sources}", fatal=True)
-        want = list(self.zones.get(f"pile:{pile}", []))
-        for s in sources:
-            want += self.zones.get(s, [])
-        if list(cards) != want:
-            self.err(None, "reshuffle does not gather exactly the pile and source cards", fatal=True)
-        n0 = len(self.cts)
-        if [c for c, _ in dummies] != list(range(n0, n0 + len(dummies))) \
-                or [v for _, v in dummies] != [DUMMY_BASE + j for j in range(len(dummies))] \
-                or len(cards) + len(dummies) != self.deck_size:
-            self.err(None, "reshuffle padding is not the standard dummy cards", fatal=True)
-        want_round = self.rounds[pile]["round"] + 1 if pile in self.rounds else 0
-        if round != want_round:
-            self.err(None, "reshuffle round out of order", fatal=True)
-        for c in cards:
-            self.zones[self.zone_of[c]].remove(c)
-            self.face.pop(c, None)
-            self.facedown_owner.pop(c, None)
-            self.known.pop(c, None)
-            self.epoch[c] += 1
-        for c, v in dummies:
-            self.cts.append(self.nat.encode_trivial(encode_card(v)))
-            self.epoch[c] = 0
-        new = list(cards) + [c for c, _ in dummies]
-        self.zones[f"pile:{pile}"] = new
-        for c in new:
-            self.zone_of[c] = f"pile:{pile}"
-        self.rounds[pile] = {"round": round, "shufflers": [], "drawn": False}
-
     # ------------------------------------------------------------ card events
-    def on_reveal_private(self, ev, pos, viewers, to, partials):
-        where = f"private reveal of card {pos} (event {self.seq})"
-        zone = self.zone_of.get(pos)
+    def on_draw(self, ev, pos, partials):
+        where = f"draw of card {pos} (event {self.seq})"
         p = ev.player
         if p not in self.active:
-            self.err(p, f"{where}: by an inactive player", fatal=True)
-        viewers = list(viewers)
-        if zone is not None and zone.startswith("pile:"):                       # deal
-            if pos != self.top(zone, where) or viewers != [p] or to != f"hand:{p}":
-                self.err(p, f"{where}: not a deal of the top card to the drawer", fatal=True)
-        elif zone == f"hand:{p}":                                               # reveal_to / give
-            if not viewers or viewers != sorted(set(viewers)) or p in viewers \
-                    or not set(viewers) <= self.active:
-                self.err(p, f"{where}: viewers must be other active players", fatal=True)
-            if to is not None and (len(viewers) != 1 or to != f"hand:{viewers[0]}"):
-                self.err(p, f"{where}: a card can only be given to its single viewer", fatal=True)
-        else:
-            self.err(p, f"{where}: card is not theirs to reveal", fatal=True)
-        self.check_assignment(partials, viewers[0], where)
-        self.privates[self.seq] = {"pos": pos, "ct": self.cts[pos], "epoch": self.epoch[pos],
-                                   "viewers": viewers, "partials": [tuple(x) for x in partials],
-                                   "deal": zone.startswith("pile:"), "actor": p}
-        if to is not None:
-            self.move(pos, to)
+            self.err(p, f"{where}: by a player who is not at the table", fatal=True)
+        if pos != self.top(where):
+            self.err(p, f"{where}: not the top card of the deck", fatal=True)
+        self.check_assignment(partials, p, where)
+        self.privates[self.seq] = {"pos": pos, "ct": self.cts[pos], "viewer": p,
+                                   "partials": [tuple(x) for x in partials]}
+        self.move(pos, f"hand:{p}")
 
-    def on_open(self, ev, pos, value, claimed, to, partials):
-        where = f"open of card {pos} (event {self.seq})"
+    def on_reveal(self, ev, pos, value, claimed, partials):
+        where = f"reveal of card {pos} (event {self.seq})"
         zone = self.zone_of.get(pos)
         p = ev.player
-        blame = p
-        if zone is not None and zone.startswith("pile:"):                       # public draw
-            if p is not None or pos != self.top(zone, where) or to not in ("table", "discard", "void"):
-                self.err(p, f"{where}: not a public draw of the top card", fatal=True)
-        elif zone is not None and zone.startswith("hand:"):                     # show / play / dummy
-            if zone != f"hand:{p}" or p not in self.active or claimed is None \
-                    or to not in (None, "table", "discard", "void"):
-                self.err(p, f"{where}: only the active owner opens a hand card", fatal=True)
-        elif zone in PUBLIC_ZONES and pos not in self.face:                     # flip
-            blame = self.facedown_owner.get(pos)
-            if p is not None or to not in (None, "void"):
-                self.err(p, f"{where}: invalid flip", fatal=True)
+        if zone == "deck":
+            if p is not None or claimed is not None or pos != self.top(where):
+                self.err(p, f"{where}: only the top card of the deck can be revealed from it", fatal=True)
+        elif zone is not None and zone.startswith("hand:"):
+            if zone != f"hand:{p}" or claimed is None:
+                self.err(p, f"{where}: only the owner reveals a hand card", fatal=True)
         else:
-            self.err(p, f"{where}: card cannot be opened here", fatal=True)
+            self.err(p, f"{where}: card cannot be revealed here", fatal=True)
         self.check_assignment(partials, None, where)
-        got = self.verify_partials(self.cts[pos], "open", self.seq, pos,
+        got = self.verify_partials(self.cts[pos], "reveal", self.seq, pos,
                                    [(k, w, self.blob(d, where), self.blob(pr, where)) for k, w, d, pr in partials],
                                    where)
+        self.move(pos, "table")
         if got is None:
             return
         if got != value:
             self.err(None, f"{where}: logged value {value} but partials give {got}")
-        if is_dummy(got) != (to == "void") and claimed != DUMMY_CLAIM:
-            self.err(None, f"{where}: dummies (and only dummies) must be thrown away")
-        if claimed is not None:
-            ok = is_dummy(got) if claimed == DUMMY_CLAIM else claimed == got
-            if not ok:
-                what = "a dummy" if claimed == DUMMY_CLAIM else str(claimed)
-                self.cheat(blame, f"{where}: claimed {what} but the card is {got}")
-        if to is not None:
-            self.move(pos, to)
-        self.facedown_owner.pop(pos, None)
-        if to != "void":
-            self.face[pos] = got
+        if claimed is not None and claimed != got:
+            self.cheat(p, f"{where}: claimed {claimed} but the card is {got}")
         self.known[pos] = got
-
-    def on_move(self, ev, pos, to):
-        where = f"move of card {pos} (event {self.seq})"
-        zone = self.zone_of.get(pos)
-        p = ev.player
-        if zone is not None and zone.startswith("pile:"):                       # burn
-            if p is not None or pos != self.top(zone, where) or to not in ("burned", "table", "discard"):
-                self.err(p, f"{where}: not a burn of the top card", fatal=True)
-        elif zone == f"hand:{p}" and p in self.active:                          # face-down play
-            if to not in ("table", "discard"):
-                self.err(p, f"{where}: hand cards go face down to table or discard", fatal=True)
-            self.facedown_owner[pos] = p
-        else:
-            self.err(p, f"{where}: card cannot be moved here", fatal=True)
-        self.move(pos, to)
 
     def on_partial_rejected(self, ev, purpose, pos, piece, d, proof, reason):
         ok = self.nat.verify_partial(self.seed_a, self.piece_keys[piece], self.cts[pos],
@@ -479,25 +391,18 @@ class Verifier:
         else:
             self.cheat(ev.player, f"cheating partial decryption: {reason}")
 
-    def on_leave(self, ev, active):
-        if ev.player not in self.active:
-            self.err(ev.player, "inactive player left", fatal=True)
-        self.active.discard(ev.player)
-        if sorted(self.active) != list(active):
-            self.err(None, "active set after leave does not match", fatal=True)
-
     # -------------------------------------------------------------- end events
     def on_reveal_seen(self, ev, seen):
         p = ev.player
         claims = {seq: v for seq, v in seen}
-        mine = sorted(seq for seq, rec in self.privates.items() if p in rec["viewers"])
+        mine = sorted(seq for seq, rec in self.privates.items() if rec["viewer"] == p)
         if sorted(claims) != mine or len(claims) != len(seen):
-            self.err(p, "revealed private views do not match the reveals they received")
+            self.err(p, "revealed draws do not match the draws they made")
         for seq in mine:
             if seq not in claims:
                 continue
             rec = self.privates[seq]
-            where = f"private reveal at event {seq}"
+            where = f"draw at event {seq}"
             if seq not in self.private_value:
                 parts = []
                 for k, w, hd, hp in rec["partials"]:
@@ -506,18 +411,14 @@ class Verifier:
                         break
                     parts.append((k, w, self.blob(hd, where), self.blob(hp, where)))
                 else:
-                    self.private_value[seq] = self.verify_partials(rec["ct"], "private", seq, rec["pos"],
+                    self.private_value[seq] = self.verify_partials(rec["ct"], "draw", seq, rec["pos"],
                                                                    parts, where)
             got = self.private_value.get(seq)
             if got is None:
                 continue
             if claims[seq] != got:
                 self.err(p, f"{where}: claims card {rec['pos']} was {claims[seq]} but it is {got}")
-            pos = rec["pos"]
-            if self.epoch[pos] == rec["epoch"] and self.zone_of[pos] != "void":
-                self.known[pos] = got
-                if is_dummy(got) and rec["deal"] and self.zone_of[pos].startswith("hand:"):
-                    self.err(rec["actor"], f"{where}: kept a dummy card instead of discarding it")
+            self.known[rec["pos"]] = got
         self.seen_by[p] = True
 
     def on_reveal_secrets(self, ev, attempt, contribs):
@@ -558,8 +459,8 @@ class Verifier:
                     self.err(who, f"{where}: partial for piece {sc.label(k)} fails the exact audit")
         unchecked = sorted(seq for seq in self.privates if seq not in self.private_value)
         if unchecked:
-            self.r.warnings.append(f"private reveals at events {unchecked} were not revealed at the end")
-        real = [v for c, v in self.known.items() if self.zone_of[c] != "void" and not is_dummy(v)]
+            self.r.warnings.append(f"draws at events {unchecked} were not revealed at the end")
+        real = list(self.known.values())
         if len(set(real)) != len(real) or not set(real) <= set(self.values):
             self.err(None, "known cards are not distinct cards of the deck")
 

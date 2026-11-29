@@ -50,5 +50,5 @@ def fast_table(players: int, threshold: int | None = None, deck_size: int = 8, s
                verify_shuffles=False, **kw)
     tb.setup()
     if shuffle:
-        tb.shuffle_all()
+        tb.shuffle()
     return tb

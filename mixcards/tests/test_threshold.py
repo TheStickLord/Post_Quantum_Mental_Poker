@@ -17,7 +17,7 @@ def test_every_t_subset_opens_every_card(n, t):
     for group in combinations(range(n), t):
         tb.active = set(group)
         for pos in range(tb.deck_size):
-            ds = tb._partials(pos, "show", prefer=None)
+            ds = tb._partials(pos, "reveal", prefer=None)
             assert tb._open(pos, ds) == card_at(tb, pos)
 
 
@@ -28,7 +28,7 @@ def test_t_minus_1_players_cannot_open(n, t):
     for group in combinations(range(n), t - 1):
         tb.active = set(group)
         with pytest.raises(NotEnoughPlayers):
-            tb._partials(0, "show", prefer=None)
+            tb._partials(0, "reveal", prefer=None)
         # Do the best the coalition can: use every piece it holds.
         ct = tb.cts[0]
         ds = []
@@ -40,36 +40,6 @@ def test_t_minus_1_players_cannot_open(n, t):
         assert len(ds) == len(tb.scheme) - 1
         with pytest.raises(BadCard):
             tb._open(0, [(None, None, d, None) for d in ds])
-
-
-def test_private_deal_dropout_and_show(table43):
-    tb = table43
-    hand = tb.deal(1, 2)
-    assert hand == [card_at(tb, 0), card_at(tb, 1)]
-    assert tb.players[1].hand == {0: hand[0], 1: hand[1]}
-    assert all(not p.hand for p in tb.players if p.idx != 1)
-    tb.leave(3)                      # 3 of 4 remain, threshold 3: still playable
-    assert tb.show(1, 0) == hand[0]
-    assert tb.deal_public(1) == [card_at(tb, 2)]
-    with pytest.raises(NotEnoughPlayers):
-        tb.leave(2)                  # 2 < 3: no more cards can be opened
-    with pytest.raises(NotEnoughPlayers):
-        tb.deal_public(1)
-
-
-def test_departed_player_is_never_asked(table43):
-    tb = table43
-    tb.leave(0)
-
-    class Gone(Exception):
-        pass
-
-    def refuse(*a, **k):
-        raise Gone
-
-    tb.players[0].partial = refuse
-    tb.deal(2, 1)
-    tb.show(2, 0)
 
 
 def test_pieces_are_short_and_keys_consistent(table43):
@@ -84,14 +54,14 @@ def test_pieces_are_short_and_keys_consistent(table43):
 
 def test_noise_far_below_limit(table43):
     tb = table43
-    parts = tb._partials(0, "show", prefer=None)
+    parts = tb._partials(0, "reveal", prefer=None)
     _, noise = tb.native.combine(tb.cts[0], [p[2] for p in parts])
     assert noise < 2 ** 40 < Q // 4
 
 
 def test_transcript_chain(table43):
     tb = table43
-    tb.deal(0, 1)
+    tb.draw(0)
     assert tb.t_log.check_chain()
     tb.t_log.events[2].data["commit"] = "0" * 64
     assert not tb.t_log.check_chain()
@@ -110,7 +80,7 @@ def test_forged_partial_is_caught(table43):
 
     tb.players[2].__class__ = Forger
     with pytest.raises(CheatDetected) as ei:
-        tb.deal_public(1)
+        tb.reveal()
     assert ei.value.player == 2
 
 
@@ -125,9 +95,9 @@ def test_partial_replayed_at_another_position_is_caught(table43):
         return cache[k]
 
     tb.players[1].partial = replay.__get__(tb.players[1])
-    tb.deal_public(1)            # position 0: fine, fills the cache
+    tb.reveal()                  # position 0: fine, fills the cache
     with pytest.raises(CheatDetected) as ei:
-        tb.deal_public(1)        # position 1: replayed partials rejected
+        tb.reveal()              # position 1: replayed partials rejected
     assert ei.value.player == 1
 
 
@@ -143,23 +113,17 @@ def test_private_deal_cheat_caught_by_recipient(table43):
     culprit = max(w for w in tb.scheme.assignment(tb.active, prefer=0).values() if w != 0)
     tb.players[culprit].__class__ = Forger
     with pytest.raises(CheatDetected) as ei:
-        tb.deal(0, 1)
+        tb.draw(0)
     assert ei.value.player == culprit
 
 
-def test_lying_about_a_shown_card(table43):
+def test_lying_about_a_revealed_card(table43):
     tb = table43
-    [v] = tb.deal(0, 1)
-    tb.players[0].hand[0] = v + 1
-    with pytest.raises(CheatDetected):
-        tb.show(0, 0)
-
-
-def test_showing_someone_elses_card(table43):
-    tb = table43
-    tb.deal(0, 1)
-    with pytest.raises(CheatDetected):
-        tb.show(1, 0)
+    [c] = tb.draw(0)
+    tb.players[0].hand[c] += 1
+    with pytest.raises(CheatDetected) as ei:
+        tb.reveal(c)
+    assert ei.value.player == 0
 
 
 class GarbledCourier(FakeShuffler):
@@ -188,7 +152,7 @@ def test_complaint_resolved_by_public_answer():
     assert all(e.data == {"attempt": 0, "dealer": 1, "piece": 0} for e in complaints)
     assert sum(e.kind == "complaint_answer" for e in tb.t_log.events) == len(garbled_to)
     assert tb.disqualified == []
-    assert tb.deal_public(1) == [card_at(tb, 0)]
+    assert tb.reveal() == card_at(tb, 0)
 
 
 def test_inconsistent_contribution_disqualifies_and_restarts():
@@ -196,7 +160,8 @@ def test_inconsistent_contribution_disqualifies_and_restarts():
     assert tb.disqualified == [2] and tb.members == [0, 1, 3]
     assert [e.data["attempt"] for e in tb.t_log.events if e.kind == "dkg_start"] == [0, 1]
     assert 2 not in tb.shuffled_by
-    assert tb.deal(3, 1) == [card_at(tb, 0)]
+    [c] = tb.draw(3)
+    assert tb.players[3].hand[c] == card_at(tb, 0)
     assert tb.players[2].hand == {}
 
 
@@ -209,7 +174,7 @@ def test_key_proof_for_a_different_key_disqualifies():
 
     tb = make_table(3, 2, player_cls={0: Thief})
     assert tb.disqualified == [0] and tb.members == [1, 2]
-    assert tb.deal_public(1) == [card_at(tb, 0)]
+    assert tb.reveal() == card_at(tb, 0)
 
 
 def test_too_many_disqualifications():

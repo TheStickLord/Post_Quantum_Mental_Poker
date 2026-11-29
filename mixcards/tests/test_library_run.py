@@ -27,55 +27,42 @@ def run(argv, commands):
     return game, "\n".join(lines)
 
 
-def test_full_game_with_reshuffles_is_valid():
-    # reveal greedily and always try the hidden card: forces busts and reshuffles of an 8-card library
-    game, text = run(["--fast", "--deck", "8", "-n", "3", "--rounds", "4"], ["r", "r", "y", "r", "s"] * 40)
-    assert "game over" in text and "VALID" in text
+def test_game_runs_until_the_library_is_empty():
+    # reveal greedily and always try the hidden card: forces busts and empties the 8-card library
+    game, text = run(["--fast", "--deck", "8", "-n", "3", "--rounds", "9"], ["r", "r", "y", "r", "s"] * 40)
+    assert "the library is empty" in text and "game over" in text and "VALID" in text
     assert game.report.ok, game.report.summary()
+    assert game.tb.deck == []
     kinds = [e.kind for e in game.tb.t_log.events]
-    assert kinds.count("reshuffle") >= 1 and kinds[-1] == "end"
-    assert sum(game.score.values()) > 0
+    assert set(kinds) >= {"shuffle", "draw", "reveal"} and kinds[-1] == "end"
 
 
-def test_hidden_card_is_private_until_shown():
+def test_hidden_card_is_private_until_revealed():
     game, text = run(["--fast", "--deck", "8", "-n", "2", "--rounds", "1"], ["h", "", "", "s", "s"])
-    p0_card = game.tb.players[0].hand
-    assert len(p0_card) == 1
-    [value] = p0_card.values()
-    assert library_run.standard_label(value) in text          # player 0 looked at it
-    opened = {e.data["value"] for e in game.tb.t_log.events if e.kind == "open"}
-    assert value not in opened                                  # but it was never made public
+    [(card, value)] = game.tb.players[0].hand.items()
+    assert library_run.standard_label(value) in text            # player 0 looked at it
+    revealed = {e.data["value"] for e in game.tb.t_log.events if e.kind == "reveal"}
+    assert value not in revealed                                  # but it was never made public
     assert game.report.ok
 
 
-def test_every_player_is_needed_by_default():
+def test_every_player_is_needed():
     game, text = run(["--fast", "--deck", "8", "-n", "3", "--rounds", "1"], ["r", "s", "r", "s", "r", "s"])
     assert game.tb.t == game.tb.n == 3
     assert "needs a decryption share from all 3" in text
-    # every reveal used a share from every player
     for e in game.tb.t_log.events:
-        if e.kind in ("open", "reveal_private"):
+        if e.kind in ("draw", "reveal"):
             assert sorted({w for _, w, *_ in e.data["partials"]}) == [0, 1, 2]
     assert game.report.ok
 
 
-def test_leaving_ends_an_all_players_game():
+def test_quitting_ends_the_game():
     game, text = run(["--fast", "--deck", "8", "-n", "3"], ["q"])
-    assert "needs 3 players and only 2 remain, so the game ends" in text
+    assert "a player quit" in text and "VALID" in text
     assert game.report.ok
-    assert sorted(game.tb.active) == [1, 2]
 
 
-def test_lower_threshold_survives_a_dropout():
-    game, text = run(["--fast", "--deck", "8", "-n", "3", "--threshold", "2"], ["q", "q"])
-    assert "any 2 can open a card together" in text
-    assert "player 0 left the table" in text and "the game ends" in text
-    assert game.report.ok
-    assert sorted(game.tb.active) == [2]
-
-
-@pytest.mark.parametrize("bad", [["--players", "5"], ["--deck", "4"], ["-n", "3", "--threshold", "4"],
-                                 ["--threshold", "0"]])
+@pytest.mark.parametrize("bad", [["--players", "5"], ["--deck", "4"]])
 def test_bad_arguments(bad):
     with pytest.raises(SystemExit):
         library_run.main(bad, ask=lambda p: "q", out=lambda *a, **k: None)

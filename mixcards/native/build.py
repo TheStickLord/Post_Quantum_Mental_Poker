@@ -81,17 +81,27 @@ def changed_files() -> set[str]:
     return {line[3:].strip() for line in out.splitlines() if line.strip()}
 
 
+def lf_patch() -> Path:
+    """The patch with LF line endings. Git for Windows (core.autocrlf=true) checks the
+    patch out with CRLF endings, which no longer match ilmx's LF sources."""
+    data = PATCH.read_bytes().replace(b"\r\n", b"\n")
+    out = Path(tempfile.gettempdir()) / "mixcards-ilmx-fixes.lf.patch"
+    out.write_bytes(data)
+    return out
+
+
 def ensure_patched():
-    already = git("apply", "--reverse", "--check", str(PATCH), check=False, quiet=True).returncode == 0
+    patch = str(lf_patch())
+    already = git("apply", "--reverse", "--check", patch, check=False, quiet=True).returncode == 0
     if not already:
         if changed_files():
             raise BuildError("vendor/ilmx has changes that are not exactly our patch:\n  "
                              + "\n  ".join(sorted(changed_files()))
                              + "\nDelete vendor/ilmx and rerun.")
-        res = git("apply", "--whitespace=nowarn", "--check", str(PATCH), check=False, quiet=True)
+        res = git("apply", "--whitespace=nowarn", "--check", patch, check=False, quiet=True)
         if res.returncode != 0:
             raise BuildError("patches/ilmx-fixes.patch does not apply cleanly:\n" + res.stderr)
-        git("apply", "--whitespace=nowarn", str(PATCH))
+        git("apply", "--whitespace=nowarn", patch)
         print("applied patches/ilmx-fixes.patch")
     else:
         print("vendor/ilmx already patched")

@@ -1,4 +1,4 @@
-"""Play a short threshold game from the command line.
+"""Play a short threshold game from the command line, using only shuffle, draw and reveal.
 
     python examples/demo.py                     # 4 players, any 3 can open cards, 8-card deck
     python examples/demo.py -n 5 -t 3 --deck 52
@@ -42,28 +42,22 @@ def main():
 
     if args.fast:
         print("FAST MODE: shuffles are fake and unproven; card order is predictable")
-    for i in sorted(tb.active):
-        t0 = time.time()
-        tb.shuffle_one(i)
-        print(f"player {i} shuffled{'' if args.fast else ' + proof verified'}: {time.time() - t0:.1f} s")
+    t0 = time.time()
+    tb.shuffle()
+    print(f"players {tb.shuffled_by} shuffled{'' if args.fast else ' + proofs verified'}: {time.time() - t0:.1f} s")
 
-    each = min(2, (tb.deck_size - 1) // len(tb.active))
+    each = min(2, (tb.deck_size - 1) // tb.n)
     if each < 1:
         sys.exit("deck too small for this many players")
-    for p in sorted(tb.active):
-        cards = tb.deal(p, each)
-        print(f"player {p} privately sees {[standard_label(v) for v in cards]}")
+    for p in range(tb.n):
+        cards = tb.draw(p, each)
+        print(f"player {p} draws {[standard_label(tb.players[p].hand[c]) for c in cards]}  (only they see this)")
 
-    gone = max(tb.active)
-    if len(tb.active) - 1 >= tb.t:
-        tb.leave(gone)
-        print(f"player {gone} left the table; {len(tb.active)} remain (threshold {tb.t})")
-
-    board = tb.deal_public(min(3, len(tb.pile()))) if tb.pile() else []
-    print("board:", [standard_label(v) for v in board])
-    for p in sorted(tb.active):
-        shown = [standard_label(tb.show(p, card)) for card in tb.hand(p)]
-        print(f"player {p} shows {shown}")
+    board = [tb.reveal() for _ in range(min(3, len(tb.deck)))]
+    print("board (top of the deck, revealed):", [standard_label(v) for v in board])
+    for p in range(tb.n):
+        shown = [standard_label(tb.reveal(card)) for card in tb.hand(p)]
+        print(f"player {p} reveals {shown}")
     print(f"transcript: {len(tb.t_log.events)} events, hash chain ok = {tb.t_log.check_chain()}")
     tb.end()
     t0 = time.time()
