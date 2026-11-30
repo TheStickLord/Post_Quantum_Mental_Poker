@@ -35,7 +35,9 @@ def make_table(n: int, deck: int = DECK, shuffle: bool = True, **kw) -> Table:
 def encrypt_deck(tb: Table) -> None:
     """Replace the (public) starting deck with real encryptions under the joint key, so
     decryption tests exercise every player's key without paying for a shuffle."""
-    tb.cts = [tb.native.encrypt(tb.pk, encode_card(v)) for v in tb.values]
+    cts = [tb.native.encrypt(tb.pk, encode_card(v)) for v in tb.values]
+    for nd in tb.nodes:                     # every player sees the same deck
+        nd.state.cts = list(cts)
 
 
 def copy_log(t: Transcript, tmp_path) -> Transcript:

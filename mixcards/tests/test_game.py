@@ -19,8 +19,11 @@ def game():
     c0, c1 = tb.draw(0)[0], tb.draw(1)[0]
     top = tb.reveal()
     v0 = tb.reveal(c0)
+    # before the end: does player 0's copy of the game hold any of player 1's private shares?
+    draw1 = next(e for e in tb.nodes[0].log.events if e.kind == "draw" and e.player == 1)
+    leaked = [hd for _, hd, _ in draw1.data["partials"] if hd in tb.nodes[0].log.blobs]
     tb.end()
-    return tb, {"c0": c0, "c1": c1, "top": top, "v0": v0}
+    return tb, {"c0": c0, "c1": c1, "top": top, "v0": v0, "leaked": leaked}
 
 
 def first(t, kind):
@@ -46,6 +49,14 @@ def test_honest_game(game):
     # 4 openings (2 private draws, checked at the end, + 2 reveals) x 2 players
     assert r.checked["exact partial audit"] == r.checked["partial proof"] == 4 * 2
     assert r.checked["revealed secret key"] == 2
+
+
+def test_every_player_holds_the_same_transcript(game):
+    tb, g = game
+    a, b = tb.nodes[0].log, tb.nodes[1].log
+    assert [e.hash for e in a.events] == [e.hash for e in b.events]
+    assert a.blobs.keys() == b.blobs.keys()
+    assert g["leaked"] == []          # player 1's draw shares reached only player 1 until the end
 
 
 def test_save_and_load_roundtrip(game, tmp_path):

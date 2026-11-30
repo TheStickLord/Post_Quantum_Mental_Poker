@@ -40,9 +40,11 @@ mixcards/                   this repository (our code only)
 │  └─ mixcards_api.c        C API: contributions, key proofs, shuffle+proof, partials+proofs, combine
 ├─ mixcards/                the Python package
 │  ├─ native.py             ctypes bindings (bytes in, bytes out); refuses unpatched builds
-│  ├─ table.py              Player, Table: joint key, shuffle / draw / reveal, end
+│  ├─ state.py              GameState: the rules; applies one event at a time and checks every proof
+│  ├─ node.py               Player (one player's secrets) + PlayerNode: makes my messages, checks everyone's
+│  ├─ table.py              Table: setup / shuffle / draw / reveal / end, carrying messages between nodes
 │  ├─ transcript.py         hash-chained events + content-addressed blobs; save/load (no pickle)
-│  ├─ verifier.py           independent replay of a whole game from its transcript
+│  ├─ verifier.py           replay a saved transcript through a fresh GameState
 │  ├─ cards.py              card value <-> 512-byte plaintext
 │  ├─ __main__.py           `mixcards verify game.mxt` / `python -m mixcards verify ...`
 │  └─ _lib/                 built libraries (created by native/build.py, not committed)
@@ -249,10 +251,14 @@ It also checks the rules (`RuleError` for shuffling twice, drawing too many, rev
 
 ## Limitations and next steps
 
-- **Single process.** Broadcast and private channels are simulated. A networked version needs:
-  - signed messages (ML-DSA);
-  - ML-KEM encryption for the partials sent to the drawer;
-  - a broadcast channel.
+- **Single process, but split for networking.** Each player is a separate `PlayerNode` with
+  its own secrets, transcript and `GameState`, and checks every message itself; `Table`
+  passes the messages between nodes in memory through three methods (`_publish`,
+  `_send_private`, `_everyone`). A TCP version overrides those three. It will also need:
+  - an encrypted connection (TLS now; ML-KEM later), because draw shares must reach only the drawer;
+  - signed messages (ML-DSA), so a message can be attributed to its sender;
+  - a message encoding (`Msg` holds JSON-friendly data plus `bytes`).
+  Shuffle proofs are large (about 16 MB for 8 cards, 97 MB for 52), so start with small decks.
 - **Simplified instruction set.** No reshuffle, discard, private peeks, passing cards, dropouts or t-of-n thresholds: if a player stops responding, no card can be opened. The full version with those features is on the `main` branch.
 - **Proofs are approximate.** The key and partial proofs have relaxed soundness: a cheater can only deviate by noise around 2⁵⁰, far too little to change a card bit (that takes about 2⁶¹).
 - **Shuffle soundness.** ilmx's shuffle soundness has not been formally re-checked against the 2025 NTT-slot-splicing attack (ePrint 2025/658). ilmx proves every committed permutation entry has degree < 4, which forces one permutation across all NTT slots and appears to block the attack, but this hasn't been formally confirmed.
