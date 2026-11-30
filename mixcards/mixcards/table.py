@@ -95,13 +95,18 @@ class Table:
 
     # ------------------------------------------------------- state (public)
     @property
+    def view(self) -> PlayerNode:
+        """The node whose copy of the public state this table reports (all copies agree)."""
+        return self.nodes[0]
+
+    @property
     def state(self) -> GameState:
-        return self.nodes[0].state
+        return self.view.state
 
     @property
     def t_log(self):
         """The game transcript (every node holds an identical copy)."""
-        return self.nodes[0].log
+        return self.view.log
 
     @property
     def players(self) -> list[Player]:
@@ -229,7 +234,7 @@ class Table:
         """Every player publishes a share for ``card``; returns [(who, d, proof)]."""
         for i in range(self.n):
             self._publish(i, lambda nd: nd.make_share(card, purpose))
-        got = self.nodes[0].shares.get(card, {})
+        got = self.view.shares.get(card, {})
         return [(w, *got[w]) for w in sorted(got)]
 
     def _open(self, card: int, partials: list[tuple]) -> int:
