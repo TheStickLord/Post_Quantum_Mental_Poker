@@ -64,7 +64,7 @@ def test_malformed_messages_are_rejected(raw):
 
 def test_encrypted_connection_carries_messages():
     code = make_code()
-    host, join = connected_pair(code, code.lower().replace("-", " "))   # case and separators don't matter
+    host, join = connected_pair(code, " " + code.lower() + " ")        # case and spaces don't matter
     big = bytes(range(256)) * 4000
     host.send(Msg("a", 0, {"blob": big}))
     join.send(Msg("b", 1, {"n": 5}))
@@ -120,6 +120,16 @@ def test_frames_cannot_be_replayed():
 
 
 # --------------------------------------------------------------- full game
+
+def test_game_codes_are_four_letters():
+    from mixcards.net import check_code
+    codes = {make_code() for _ in range(200)}
+    assert all(len(c) == 4 and c.isalpha() and c.isupper() for c in codes) and len(codes) > 150
+    assert check_code(" qfxk ") == "QFXK"
+    for bad in ["QFX", "QFXKA", "QF1K", "QF-K", ""]:
+        with pytest.raises(ValueError):
+            check_code(bad)
+
 
 def test_full_game_over_tcp():
     code = make_code()

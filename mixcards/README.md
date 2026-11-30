@@ -137,7 +137,7 @@ mixcards verify run.mxt
 computers. Both need this repository built (`python native/build.py`).
 
 ```bash
-python examples/net_high_card.py host               # on the host: prints its IP address and a game code
+python examples/net_high_card.py host               # on the host: prints its IP address and a 4-letter game code
 python examples/net_high_card.py join 192.168.1.20  # on the other computer: asks for the game code
 ```
 
@@ -145,9 +145,12 @@ python examples/net_high_card.py join 192.168.1.20  # on the other computer: ask
   Python through the firewall (port 5151, change it with `--port`).
 - **Over the internet:** the host needs an address the other computer can reach, e.g. both
   on a VPN like Tailscale, or a forwarded port on the host's router.
-- **The game code** encrypts and authenticates the whole connection (scrypt + SHAKE256 +
-  HMAC-SHA256, all symmetric, so quantum computers don't break them). Send it to the other
-  player some other way, e.g. by text message. A wrong code is refused straight away.
+- **The game code** (4 letters, e.g. `QFXK`) encrypts and authenticates the whole connection
+  (scrypt + SHAKE256 + HMAC-SHA256, all symmetric, so quantum computers don't break them).
+  Send it to the other player some other way, e.g. by text message. A wrong code is refused
+  straight away. It's short, so someone who records your traffic could try all 456,976
+  codes offline; the slow key setup makes that take about 30 hours of one CPU core. That's
+  fine for a casual game, not against a determined attacker.
 - **Data sent:** a shuffle proof is about 16 MB for 8 cards and 97 MB for 52, so an
   8-card game moves about 17 MB each way.
 - Each computer checks every proof as it arrives, then rechecks the whole game and saves

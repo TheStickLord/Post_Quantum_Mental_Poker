@@ -11,7 +11,7 @@ own transcript and checks every message itself, exactly like the in-memory ``Tab
 
 The connection
 --------------
-Both players know a short **game code** (``make_code()``; the host's program prints it,
+Both players know a 4-letter **game code** (``make_code()``; the host's program prints it,
 the host tells the other player, e.g. by text message). The code is turned into keys with
 scrypt and random salts from both sides, and every frame is encrypted (SHAKE256 keystream)
 and authenticated (HMAC-SHA256), with a counter per direction so frames cannot be
@@ -19,12 +19,16 @@ replayed, dropped or reordered unnoticed. Someone without the code can neither r
 game (the private draw shares must reach only the drawer) nor inject messages. These are
 symmetric primitives, so a quantum computer doesn't break them.
 
+A 4-letter code is easy to type but small: 456,976 possibilities. Joining with a wrong
+code just fails, but someone who *records* the traffic could try every code offline. The
+expensive scrypt setting (~0.25 s per try) makes that take about 30 hours of one CPU
+core, so it protects a casual game, not a determined attacker.
+
 Frame on the wire: 8-byte big-endian length, ciphertext, 32-byte tag.
 """
 
 from __future__ import annotations
 
-import base64
 import hashlib
 import hmac
 import os
@@ -50,14 +54,28 @@ class Disconnected(ConnectionError):
     """The other player closed the connection."""
 
 
+CODE_LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+CODE_LENGTH = 4
+# scrypt cost: ~0.25 s and 128 MB per try. With only 26^4 = 456,976 codes, this is what
+# makes trying every code (to read a recorded game) slow: about 30 hours on one CPU core.
+SCRYPT_N = 2 ** 17
+
+
 def make_code() -> str:
-    """A fresh random game code, e.g. 'K7QF-3MZD-W2PA-HX6E' (80 bits)."""
-    raw = base64.b32encode(secrets.token_bytes(10)).decode()
-    return "-".join(raw[i:i + 4] for i in range(0, 16, 4))
+    """A fresh random game code: 4 letters, e.g. 'QFXK'."""
+    return "".join(secrets.choice(CODE_LETTERS) for _ in range(CODE_LENGTH))
+
+
+def check_code(code: str) -> str:
+    """Normalize a typed code (case and spaces don't matter); raise ValueError if invalid."""
+    c = code.strip().upper().replace(" ", "")
+    if len(c) != CODE_LENGTH or any(ch not in CODE_LETTERS for ch in c):
+        raise ValueError(f"a game code is {CODE_LENGTH} letters, e.g. QFXK")
+    return c
 
 
 def _norm(code: str) -> bytes:
-    return code.strip().upper().replace("-", "").replace(" ", "").encode()
+    return check_code(code).encode()
 
 
 # ------------------------------------------------------------------ connection
@@ -76,7 +94,7 @@ class Connection:
         theirs = hello[len(MAGIC):]
         host_salt, join_salt = (mine, theirs) if is_host else (theirs, mine)
         master = hashlib.scrypt(_norm(code), salt=b"mixcards-net|" + host_salt + join_salt,
-                                n=2 ** 14, r=8, p=1, dklen=64)
+                                n=SCRYPT_N, r=8, p=1, dklen=64, maxmem=256 << 20)
         k = lambda label: hashlib.shake_256(master + label).digest(32)  # noqa: E731
         h2j, j2h = (k(b"enc h2j"), k(b"mac h2j")), (k(b"enc j2h"), k(b"mac j2h"))
         self._send_keys, self._recv_keys = (h2j, j2h) if is_host else (j2h, h2j)

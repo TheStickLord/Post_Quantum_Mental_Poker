@@ -25,7 +25,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from mixcards import CheatDetected, verify_transcript  # noqa: E402
-from mixcards.net import DEFAULT_PORT, NetworkTable, local_addresses, make_code  # noqa: E402
+from mixcards.net import DEFAULT_PORT, NetworkTable, check_code, local_addresses, make_code  # noqa: E402
 
 TIMES: list[tuple[str, float]] = []
 
@@ -74,15 +74,15 @@ def main(argv=None):
     h = sub.add_parser("host", help="host the game and wait for the other player")
     h.add_argument("--deck", type=int, default=8, choices=[4, 8, 52])
     h.add_argument("--port", type=int, default=DEFAULT_PORT)
-    h.add_argument("--code", help="use this game code instead of a random one")
+    h.add_argument("--code", help="use this 4-letter game code instead of a random one")
     j = sub.add_parser("join", help="join a game hosted on another computer")
     j.add_argument("address", help="the host's IP address")
     j.add_argument("--port", type=int, default=DEFAULT_PORT)
-    j.add_argument("--code", help="the game code (asked for if not given)")
+    j.add_argument("--code", help="the 4-letter game code (asked for if not given)")
     args = ap.parse_args(argv)
 
     if args.role == "host":
-        code = args.code or make_code()
+        code = check_code(args.code) if args.code else make_code()
         values = list(range(1, args.deck + 1))
         print(f"hosting High Card ({args.deck} cards) on port {args.port}")
         print(f"tell the other player:  address {' or '.join(local_addresses())}   game code {code}")
@@ -90,7 +90,13 @@ def main(argv=None):
         with timed("waiting for the other player"):
             tb = NetworkTable.host(code, port=args.port, deck_size=args.deck, values=values)
     else:
-        code = args.code or input("game code: ")
+        code = args.code
+        while code is None:
+            try:
+                code = check_code(input("game code (4 letters): "))
+            except ValueError as e:
+                print(e)
+        code = check_code(code)
         with timed(f"connect to {args.address}:{args.port}"):
             tb = NetworkTable.join(args.address, code, port=args.port)
     print(f"connected: you are player {tb.seat} of 2, {tb.deck_size} cards")
