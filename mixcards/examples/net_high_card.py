@@ -27,34 +27,49 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from mixcards import CheatDetected, verify_transcript  # noqa: E402
 from mixcards.net import DEFAULT_PORT, NetworkTable, check_code, local_addresses, make_code  # noqa: E402
 
-TIMES: list[tuple[str, float]] = []
+TIMES: list[tuple[str, float, float | None, float | None]] = []   # label, total, waiting, network
 
 
 @contextmanager
-def timed(label: str):
+def timed(label: str, tb: NetworkTable | None = None):
+    """Time one step. With ``tb``, the step ends only when *both* computers have finished
+    it (``tb.sync``), so both report the same total, split into:
+      me       my own work (proving, checking proofs, encryption)
+      waiting  waiting for the other player to finish their part
+      network  sending and receiving data"""
     t0 = time.perf_counter()
+    w0, n0 = tb.conn.timing() if tb else (0.0, 0.0)
     yield
+    if tb:
+        tb.sync(label)
     dt = time.perf_counter() - t0
-    TIMES.append((label, dt))
-    print(f"  [{dt:7.2f} s] {label}", flush=True)
+    if tb:
+        w1, n1 = tb.conn.timing()
+        wait, net = w1 - w0, n1 - n0
+        TIMES.append((label, dt, wait, net))
+        print(f"  [{dt:7.2f} s] {label}   (me {dt - wait - net:.2f} s, waiting {wait:.2f} s, "
+              f"network {net:.2f} s)", flush=True)
+    else:
+        TIMES.append((label, dt, None, None))
+        print(f"  [{dt:7.2f} s] {label}", flush=True)
 
 
 def play(tb: NetworkTable, out=print) -> dict:
     """The game itself. Both computers run exactly this, in lockstep."""
     me = tb.seat
-    with timed("setup: seeds, both keys + key proofs"):
+    with timed("setup: seeds, both keys + key proofs", tb):
         tb.setup()
-    with timed("shuffle: both players shuffle + prove; I check both proofs"):
+    with timed("shuffle: both players shuffle + prove; each checks the other's proof", tb):
         tb.shuffle()
 
-    with timed("draw: one card each (shares sent privately to the drawer)"):
+    with timed("draw: one card each (shares sent privately to the drawer)", tb):
         for p in range(tb.n):
             tb.draw(p)
     [mine] = tb.hand(me)
     out(f"you (player {me}) secretly hold {tb.player.hand[mine]}")
 
     shown = {}
-    with timed("reveal: both cards"):
+    with timed("reveal: both cards", tb):
         for p in range(tb.n):
             [card] = tb.hand(p)                     # card ids are public; values are not
             shown[p] = tb.reveal(card)
@@ -63,7 +78,7 @@ def play(tb: NetworkTable, out=print) -> dict:
     winners = [p for p, v in shown.items() if v == best]
     out("you win!" if winners == [me] else f"player {winners[0]} wins" if len(winners) == 1 else "tie")
 
-    with timed("end: publish what was drawn + secret keys"):
+    with timed("end: publish what was drawn + secret keys", tb):
         tb.end()
     return shown
 
@@ -117,11 +132,20 @@ def main(argv=None):
     tb.t_log.save(path)
     print(f"saved the transcript to {path}  (check it any time: python -m mixcards verify {path})")
 
-    total = sum(dt for _, dt in TIMES)
-    print(f"\ntiming (player {tb.seat}, {tb.deck_size} cards):")
-    for label, dt in TIMES:
-        print(f"  {dt:7.2f} s  {label}")
-    print(f"  {total:7.2f} s  total")
+    print(f"\ntiming (player {tb.seat}, {tb.deck_size} cards). Steps end when both players are done,")
+    print("so 'total' matches on both computers; 'me' is this computer's own work.")
+    print(f"  {'total':>8} {'me':>8} {'waiting':>8} {'network':>8}")
+    sums = [0.0, 0.0, 0.0, 0.0]
+    for label, dt, wait, net in TIMES:
+        if wait is None:                            # a step on this computer alone
+            if label.startswith("waiting for"):    # the host waiting for the other player to join
+                wait, net = dt, 0.0
+            else:
+                wait, net = 0.0, 0.0
+        row = [dt, dt - wait - net, wait, net]
+        sums = [a + b for a, b in zip(sums, row)]
+        print("  " + " ".join(f"{x:7.2f}s" for x in row) + f"  {label}")
+    print("  " + " ".join(f"{x:7.2f}s" for x in sums) + "  total")
     mb = lambda n: n / 1e6  # noqa: E731
     print(f"network: sent {mb(tb.conn.bytes_sent):.1f} MB, received {mb(tb.conn.bytes_received):.1f} MB")
 

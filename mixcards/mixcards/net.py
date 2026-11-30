@@ -35,6 +35,7 @@ import os
 import secrets
 import socket
 import struct
+import time
 
 from .node import CheatDetected, Msg, Player, PlayerNode
 from .protocol import ProtocolError, decode, encode
@@ -86,6 +87,9 @@ class Connection:
     def __init__(self, sock: socket.socket, code: str, is_host: bool):
         self.sock = sock
         self.bytes_sent = self.bytes_received = 0
+        # where time goes, in seconds (see ``timing()``)
+        self.wait_s = 0.0           # blocked until the other side started sending (it was busy)
+        self.net_s = 0.0            # moving data: receiving the rest of a message, and sending
         mine = os.urandom(16)
         self._raw_send(MAGIC + mine)
         hello = self._raw_recv(len(MAGIC) + 16)
@@ -102,8 +106,14 @@ class Connection:
 
     # ---------------------------------------------------------- raw I/O
     def _raw_send(self, data: bytes):
+        t0 = time.perf_counter()
         self.sock.sendall(data)
+        self.net_s += time.perf_counter() - t0
         self.bytes_sent += len(data)
+
+    def timing(self) -> tuple[float, float]:
+        """(seconds waiting for the other player, seconds moving data) so far."""
+        return self.wait_s, self.net_s
 
     def _raw_recv(self, n: int) -> bytes:
         buf = bytearray()
@@ -131,11 +141,15 @@ class Connection:
         self._send_n += 1
 
     def recv(self) -> Msg:
-        (n,) = struct.unpack(">Q", self._raw_recv(8))
+        t0 = time.perf_counter()
+        (n,) = struct.unpack(">Q", self._raw_recv(8))      # arrives once the other side starts sending
+        t1 = time.perf_counter()
         if n > MAX_FRAME:
             raise ProtocolError(f"frame of {n} bytes is too large")
         ct = self._raw_recv(n)
         tag = self._raw_recv(32)
+        self.wait_s += t1 - t0
+        self.net_s += time.perf_counter() - t1
         enc, mac = self._recv_keys
         want = hmac.new(mac, self._recv_n.to_bytes(8, "big") + struct.pack(">Q", n) + ct, hashlib.sha256).digest()
         if not hmac.compare_digest(tag, want):
@@ -286,6 +300,16 @@ class NetworkTable(Table):
 
     def _everyone(self, step) -> list:
         return [step(self.node)]
+
+    def sync(self, label: str = ""):
+        """Wait until the other player has also got here. Steps finish at different times
+        on the two computers (e.g. the host checks the joiner's shuffle proof while the
+        joiner is already done), so call this at the end of a step before timing it.
+        It's a control message only; nothing goes into the transcript."""
+        self.conn.send(Msg("sync", self.seat, {"label": label}))
+        m = self.conn.recv()
+        if m.kind != "sync" or m.data.get("label") != label:
+            raise CheatDetected(1 - self.seat, f"expected sync {label!r}, got {m.kind!r}")
 
     def close(self):
         self.conn.close()
