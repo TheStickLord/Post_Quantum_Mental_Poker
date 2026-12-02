@@ -1,5 +1,6 @@
-"""Playing over TCP: message encoding, the encrypted connection, and a full two-player
-game between two NetworkTables connected over localhost (real shuffle proofs, ~1 min)."""
+"""Playing over TCP: message encoding, the encrypted connection, and full two- and
+three-player games between NetworkTables connected over localhost (real shuffle proofs,
+a few minutes)."""
 
 import importlib.util
 import socket
@@ -20,6 +21,11 @@ spec.loader.exec_module(net_high_card)
 
 def run_both(host_fn, join_fn):
     """Run the two sides in threads; return their results (re-raising any error)."""
+    return run_all({"host": host_fn, "join": join_fn})
+
+
+def run_all(fns):
+    """Run ``{name: fn}`` in threads; return (results, errors) by name."""
     results, errors = {}, {}
 
     def wrap(name, fn):
@@ -28,8 +34,7 @@ def run_both(host_fn, join_fn):
         except BaseException as e:  # noqa: BLE001
             errors[name] = e
 
-    threads = [threading.Thread(target=wrap, args=("host", host_fn)),
-               threading.Thread(target=wrap, args=("join", join_fn))]
+    threads = [threading.Thread(target=wrap, args=(name, fn)) for name, fn in fns.items()]
     for t in threads:
         t.start()
     for t in threads:
@@ -162,4 +167,42 @@ def test_full_game_over_tcp():
     # each side only ever had its own secrets
     assert ta.players[1] is None and tb_.players[0] is None
     assert ta.player.key[1] != tb_.player.key[1]
-    assert ta.conn.bytes_sent > 1_000_000 and ta.conn.bytes_received > 1_000_000   # shuffle proofs crossed the wire
+    assert ta.bytes_sent > 1_000_000 and ta.bytes_received > 1_000_000   # shuffle proofs crossed the wire
+
+
+def test_three_player_game_over_tcp():
+    code = make_code()
+    listener = Listener(port=0)
+    quiet = lambda *a, **k: None  # noqa: E731
+
+    def game(start):
+        def run():
+            tb = start()
+            try:
+                return tb, net_high_card.play(tb, out=quiet)
+            finally:
+                tb.close()
+        return run
+
+    joined = threading.Event()
+    host = game(lambda: NetworkTable.host(code, listener=listener, deck_size=4, values=[1, 2, 3, 4],
+                                          players=3, on_join=lambda k: joined.set()))
+
+    def join(wait=None):
+        def start():
+            if wait:
+                wait.wait(60)                       # join in order: seat 1, then seat 2
+            return NetworkTable.join("127.0.0.1", code, port=listener.port, listen_port=0)
+        return game(start)
+
+    res, errs = run_all({"host": host, "first": join(), "second": join(joined)})
+    assert not errs, errs
+    tables = [res[k][0] for k in ("host", "first", "second")]
+    assert sorted(t.seat for t in tables) == [0, 1, 2] and all(t.n == 3 for t in tables)
+    shown = [res[k][1] for k in ("host", "first", "second")]
+    assert shown[0] == shown[1] == shown[2] and len(shown[0]) == 3
+    assert len({tuple(e.hash for e in t.t_log.events) for t in tables}) == 1
+    for t in tables:
+        r = verify_transcript(t.t_log)
+        assert r.ok and not r.warnings and r.checked["shuffle proof"] == 3, r.summary()
+        assert [p is not None for p in t.players] == [i == t.seat for i in range(3)]

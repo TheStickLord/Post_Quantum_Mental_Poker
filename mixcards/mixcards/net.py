@@ -1,13 +1,22 @@
-"""Playing over TCP: an encrypted connection, and a ``NetworkTable`` for two computers.
+"""Playing over TCP: an encrypted connection, and a ``NetworkTable`` for 2 or more computers.
 
     # on the host's computer
-    tb = NetworkTable.host(code)                    # waits for the other player to connect
-    # on the other player's computer
+    tb = NetworkTable.host(code, players=3)         # waits for the other players to connect
+    # on each other player's computer
     tb = NetworkTable.join("192.168.1.20", code)
 
-Both programs then run the *same* game script in lockstep (``tb.setup()``,
+All programs then run the *same* game script in lockstep (``tb.setup()``,
 ``tb.shuffle()``, ``tb.draw(p)``, ``tb.reveal(card)``, ``tb.end()``). Each side keeps its
 own transcript and checks every message itself, exactly like the in-memory ``Table``.
+
+Seats and the mesh
+------------------
+The host is seat 0; joiners get seats 1, 2, ... in the order they connect. Every pair of
+players has its own encrypted connection (a full mesh), so private draw shares go
+straight to the drawer and no player relays anyone else's messages. The host tells each
+joiner where the earlier joiners listen; with 3+ players, joiners must therefore be
+reachable by each other too (same network or VPN). At every ``sync`` the players compare
+transcript hashes, so someone sending different messages to different players is caught.
 
 The connection
 --------------
@@ -33,6 +42,7 @@ import hashlib
 import hmac
 import os
 import secrets
+import select
 import socket
 import struct
 import time
@@ -86,6 +96,7 @@ class Connection:
 
     def __init__(self, sock: socket.socket, code: str, is_host: bool):
         self.sock = sock
+        self.peer = ""              # the other side's IP address, if known
         self.bytes_sent = self.bytes_received = 0
         # where time goes, in seconds (see ``timing()``)
         self.wait_s = 0.0           # blocked until the other side started sending (it was busy)
@@ -166,19 +177,30 @@ class Connection:
 
 
 class Listener:
-    """Listen for the other player. ``port=0`` picks a free port (see ``.port``)."""
+    """Listen for other players. ``port=0`` picks a free port (see ``.port``)."""
 
     def __init__(self, port: int = DEFAULT_PORT, bind: str = ""):
         self.sock = socket.create_server((bind, port))
         self.port = self.sock.getsockname()[1]
 
-    def accept(self, code: str) -> Connection:
-        try:
-            sock, _addr = self.sock.accept()
-        finally:
-            self.sock.close()
+    def accept(self, code: str, abort: socket.socket | None = None) -> Connection:
+        """Wait for the next player. If ``abort`` becomes readable first (e.g. the host
+        closed the connection), raise ``Disconnected``."""
+        if abort is not None:
+            ready, _, _ = select.select([self.sock, abort], [], [])
+            if self.sock not in ready:
+                raise Disconnected("the host ended the game before it started")
+        sock, addr = self.sock.accept()
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        return Connection(sock, code, is_host=True)
+        conn = Connection(sock, code, is_host=True)
+        conn.peer = addr[0]
+        return conn
+
+    def close(self):
+        try:
+            self.sock.close()
+        except OSError:
+            pass
 
 
 def connect(address: str, code: str, port: int = DEFAULT_PORT, timeout: float = 30.0) -> Connection:
@@ -210,21 +232,22 @@ def local_addresses() -> list[str]:
 # ----------------------------------------------------------------------- table
 
 class NetworkTable(Table):
-    """A ``Table`` with one local player; the other player is on the far end of ``conn``.
+    """A ``Table`` with one local player; every other player is on the far end of one of
+    ``conns`` (seat -> ``Connection``).
 
     Only the three message-moving methods differ from ``Table``: my messages are applied
-    locally *and* sent, the other player's messages are received and checked locally.
-    Two players for now (the host is seat 0)."""
+    locally *and* sent to everyone, other players' messages are received and checked
+    locally. The host is seat 0."""
 
-    def __init__(self, seat: int, conn: Connection, deck_size: int, values: list[int], player_cls=Player):
-        if seat not in (0, 1):
-            raise ValueError("seat must be 0 (host) or 1 (joiner)")
-        if len(values) != deck_size or len(set(values)) != deck_size or \
-                any(not 0 <= v < MAX_VALUE for v in values):
-            raise ValueError("need deck_size distinct card values")
-        self.n = 2
+    def __init__(self, seat: int, conns: dict[int, Connection], deck_size: int, values: list[int],
+                 player_cls=Player):
+        n = len(conns) + 1
+        if not 0 <= seat < n or sorted(conns) != [i for i in range(n) if i != seat]:
+            raise ValueError("need one connection to every other seat")
+        _check_values(deck_size, values)
+        self.n = n
         self.seat = seat
-        self.conn = conn
+        self.conns = dict(conns)
         self.deck_size = deck_size
         self.values = list(values)
         self.node = PlayerNode(seat, deck_size, player_cls)
@@ -234,22 +257,100 @@ class NetworkTable(Table):
 
     @classmethod
     def host(cls, code: str, port: int = DEFAULT_PORT, deck_size: int = 8, values: list[int] | None = None,
-             player_cls=Player, listener: Listener | None = None) -> "NetworkTable":
-        """Wait for the other player to connect, then agree on the game."""
+             players: int = 2, player_cls=Player, listener: Listener | None = None,
+             on_join=None) -> "NetworkTable":
+        """Wait for ``players - 1`` others to connect, then agree on the game.
+        ``on_join(seat)`` is called as each player joins."""
+        if players < 2:
+            raise ValueError("need at least 2 players")
         values = list(range(deck_size)) if values is None else list(values)
-        conn = (listener or Listener(port)).accept(code)
-        tb = cls(0, conn, deck_size, values, player_cls)
-        conn.send(Msg("hello", 0, {"deck": deck_size, "values": values}))
-        return tb
+        _check_values(deck_size, values)
+        listener = listener or Listener(port)
+        conns: dict[int, Connection] = {}
+        peers: list[list] = []                          # where joiners 1.. listen: [ip, port]
+        try:
+            for k in range(1, players):
+                while k not in conns:
+                    c = listener.accept(code)
+                    try:
+                        c.send(Msg("hello", 0, {"seat": k, "players": players, "deck": deck_size,
+                                                "values": values, "peers": list(peers)}))
+                        m = c.recv()
+                        lport = m.data.get("port")
+                        if m.kind != "joined" or m.sender != k or \
+                                (k < players - 1) != (isinstance(lport, int) and 0 < lport < 65536):
+                            raise ProtocolError("expected the joiner's reply")
+                    except (ConnectionError, ProtocolError, OSError):
+                        c.close()                       # wrong code or not a player: wait for another
+                        continue
+                    conns[k] = c
+                    if k < players - 1:
+                        peers.append([c.peer, lport])
+                    if on_join:
+                        on_join(k)
+            pending = dict(conns)                       # wait until everyone is connected to everyone
+            while pending:
+                ready, _, _ = select.select([c.sock for c in pending.values()], [], [])
+                for k, c in list(pending.items()):
+                    if c.sock in ready:
+                        m = c.recv()
+                        if m.kind != "meshed" or m.sender != k:
+                            raise ProtocolError(f"player {k} could not connect to the others")
+                        del pending[k]
+            for c in conns.values():
+                c.send(Msg("start", 0, {}))
+        except BaseException:
+            for c in conns.values():
+                c.close()
+            raise
+        finally:
+            listener.close()
+        return cls(0, conns, deck_size, values, player_cls)
 
     @classmethod
-    def join(cls, address: str, code: str, port: int = DEFAULT_PORT, player_cls=Player) -> "NetworkTable":
-        """Connect to the host and accept the game they set up."""
-        conn = connect(address, code, port)
-        hello = conn.recv()
-        if hello.kind != "hello" or hello.sender != 0:
-            raise ProtocolError("expected the host's hello")
-        return cls(1, conn, hello.data["deck"], hello.data["values"], player_cls)
+    def join(cls, address: str, code: str, port: int = DEFAULT_PORT, player_cls=Player,
+             listen_port: int | None = None) -> "NetworkTable":
+        """Connect to the host, then to every other player, and accept the game the host
+        set up. Unless I'm the last seat, I listen for later joiners on ``listen_port``
+        (default: ``port + my seat``, or any free port if that one is taken; 0: any)."""
+        host_conn = connect(address, code, port)
+        conns: dict[int, Connection] = {0: host_conn}
+        listener = None
+        try:
+            hello = host_conn.recv()
+            d = hello.data
+            if hello.kind != "hello" or hello.sender != 0:
+                raise ProtocolError("expected the host's hello")
+            seat, n, peers = d["seat"], d["players"], d["peers"]
+            if not (isinstance(n, int) and isinstance(seat, int) and 1 <= seat < n) or len(peers) != seat - 1:
+                raise ProtocolError("bad hello from the host")
+            if seat < n - 1:
+                listener = _listen(port + seat if listen_port is None else listen_port)
+            host_conn.send(Msg("joined", seat, {"port": listener.port if listener else None}))
+            for j, (ip, p) in enumerate(peers, start=1):    # earlier joiners are listening already
+                if ip.startswith("127.") or ip == "::1":    # on the host's computer
+                    ip = address
+                c = connect(ip, code, p)
+                c.send(Msg("peer", seat, {}))
+                conns[j] = c
+            while len(conns) < n - 1:                       # later joiners connect to me
+                c = listener.accept(code, abort=host_conn.sock)
+                m = c.recv()
+                if m.kind != "peer" or not seat < m.sender < n or m.sender in conns:
+                    c.close()
+                    raise ProtocolError("unexpected connection from another player")
+                conns[m.sender] = c
+            host_conn.send(Msg("meshed", seat, {}))
+            if host_conn.recv().kind != "start":
+                raise ProtocolError("expected the host's start")
+        except BaseException:
+            for c in conns.values():
+                c.close()
+            raise
+        finally:
+            if listener:
+                listener.close()
+        return cls(seat, conns, d["deck"], d["values"], player_cls)
 
     # -------------------------------------------------- moving messages
     @property
@@ -263,13 +364,17 @@ class NetworkTable(Table):
 
     @property
     def players(self) -> list:
-        """Only my own player exists here; the other seat is ``None``."""
+        """Only my own player exists here; the other seats are ``None``."""
         return [self.node.player if i == self.seat else None for i in range(self.n)]
 
+    def _send_all(self, m: Msg):
+        for c in self.conns.values():
+            c.send(m)
+
     def _recv_from(self, seat: int) -> Msg:
-        m = self.conn.recv()
+        m = self.conns[seat].recv()
         if m.sender != seat:
-            raise CheatDetected(1 - self.seat, f"sent a message as player {m.sender} out of turn")
+            raise CheatDetected(seat, f"sent a message as player {m.sender} out of turn")
         return m
 
     def _apply(self, m: Msg, fn):
@@ -277,13 +382,13 @@ class NetworkTable(Table):
             fn(m)
         except CheatDetected:
             raise
-        except Exception as e:  # a malformed message from the other player
+        except Exception as e:  # a malformed message from another player
             raise CheatDetected(m.sender, f"malformed {m.kind!r} message: {type(e).__name__}: {e}") from None
 
     def _publish(self, seat: int, make) -> Msg:
         if seat == self.seat:
             m = make(self.node)
-            self.conn.send(m)
+            self._send_all(m)
         else:
             m = self._recv_from(seat)
         self._apply(m, self.node.receive)
@@ -291,7 +396,7 @@ class NetworkTable(Table):
 
     def _send_private(self, seat: int, to: int, make) -> None:
         if seat == self.seat:
-            self.conn.send(make(self.node))
+            self.conns[to].send(make(self.node))
         elif to == self.seat:
             m = self._recv_from(seat)
             if m.kind != "share":
@@ -302,14 +407,49 @@ class NetworkTable(Table):
         return [step(self.node)]
 
     def sync(self, label: str = ""):
-        """Wait until the other player has also got here. Steps finish at different times
-        on the two computers (e.g. the host checks the joiner's shuffle proof while the
-        joiner is already done), so call this at the end of a step before timing it.
-        It's a control message only; nothing goes into the transcript."""
-        self.conn.send(Msg("sync", self.seat, {"label": label}))
-        m = self.conn.recv()
-        if m.kind != "sync" or m.data.get("label") != label:
-            raise CheatDetected(1 - self.seat, f"expected sync {label!r}, got {m.kind!r}")
+        """Wait until every other player has also got here, and check that we all have the
+        same transcript. Steps finish at different times on different computers (e.g. the
+        host checks a joiner's shuffle proof while the joiner is already done), so call
+        this at the end of a step before timing it. It's a control message only; nothing
+        goes into the transcript."""
+        head = self.t_log.head
+        self._send_all(Msg("sync", self.seat, {"label": label, "head": head}))
+        for k in self.conns:
+            m = self._recv_from(k)
+            if m.kind != "sync" or m.data.get("label") != label:
+                raise CheatDetected(k, f"expected sync {label!r}, got {m.kind!r}")
+            if m.data.get("head") != head:
+                raise CheatDetected(None, f"player {k}'s transcript differs from mine at sync {label!r}: "
+                                          "someone sent different messages to different players")
+
+    # ------------------------------------------------------------ stats
+    def timing(self) -> tuple[float, float]:
+        """(seconds waiting for other players, seconds moving data) so far, all connections."""
+        return (sum(c.wait_s for c in self.conns.values()), sum(c.net_s for c in self.conns.values()))
+
+    @property
+    def bytes_sent(self) -> int:
+        return sum(c.bytes_sent for c in self.conns.values())
+
+    @property
+    def bytes_received(self) -> int:
+        return sum(c.bytes_received for c in self.conns.values())
 
     def close(self):
-        self.conn.close()
+        for c in self.conns.values():
+            c.close()
+
+
+def _check_values(deck_size: int, values: list[int]):
+    if len(values) != deck_size or len(set(values)) != deck_size or \
+            any(not 0 <= v < MAX_VALUE for v in values):
+        raise ValueError("need deck_size distinct card values")
+
+
+def _listen(port: int) -> Listener:
+    try:
+        return Listener(port)
+    except OSError:
+        if port == 0:
+            raise
+        return Listener(0)
