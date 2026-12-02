@@ -87,7 +87,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="High Card over TCP for two players.")
     sub = ap.add_subparsers(dest="role", required=True)
     h = sub.add_parser("host", help="host the game and wait for the other player")
-    h.add_argument("--deck", type=int, default=8, choices=[4, 8, 52])
+    h.add_argument("--deck", type=int, default=8, choices=[4, 8, 16, 32, 48, 52])
     h.add_argument("--port", type=int, default=DEFAULT_PORT)
     h.add_argument("--code", help="use this 4-letter game code instead of a random one")
     j = sub.add_parser("join", help="join a game hosted on another computer")

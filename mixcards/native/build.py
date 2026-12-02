@@ -42,7 +42,7 @@ PATCHED_FILES = {"mxproof.c", "params.h", "poly.c", "rlwe.c", "shortness_proof.c
 
 COMMON = ["polyvec.c", "poly.c", "ntt.c", "reduce.c", "util.c", "fips202.c",
           "symmetric-shake.c", "rlwe.c", "mxproof.c", "randombytes.c"]
-DEFAULT_SIZES = [4, 8, 52]
+DEFAULT_SIZES = [4, 8, 16, 32, 48, 52]
 
 
 class BuildError(SystemExit):
