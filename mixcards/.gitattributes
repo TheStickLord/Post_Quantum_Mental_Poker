@@ -1,0 +1,3 @@
+# The ilmx patch must keep LF line endings to match ilmx's sources, even when Git for
+# Windows (core.autocrlf=true) checks it out. native/build.py also normalizes it.
+patches/*.patch text eol=lf
