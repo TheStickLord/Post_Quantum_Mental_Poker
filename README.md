@@ -298,15 +298,6 @@ wrong game code, a tampered frame and a replayed frame, and plays one full game 
 
 ## Limitations and next steps
 
-- **Networking: two players only.** Each player is a separate `PlayerNode` with its own
-  secrets, transcript and `GameState`; `Table` carries messages in memory and
-  `NetworkTable` over one encrypted TCP connection (it overrides `_publish`,
-  `_send_private` and `_everyone`). Still missing:
-  - more than two players over the network (needs a connection per pair, or a relay);
-  - signatures (ML-DSA): today the game code authenticates the connection, so a transcript
-    proves what happened to its two players but can't prove to a third party who sent what;
-  - recovery: if the connection drops, the game ends (n-of-n: no card can be opened without
-    both players); the transcript so far is still saved and can be verified.
 - **Simplified instruction set.** No reshuffle, discard, private peeks, passing cards, dropouts or t-of-n thresholds: if a player stops responding, no card can be opened. The full version with those features is on the `main` branch.
 - **Proofs are approximate.** The key and partial proofs have relaxed soundness: a cheater can only deviate by noise around 2⁵⁰, far too little to change a card bit (that takes about 2⁶¹).
 - **Shuffle soundness.** ilmx's shuffle soundness has not been formally re-checked against the 2025 NTT-slot-splicing attack (ePrint 2025/658). ilmx proves every committed permutation entry has degree < 4, which forces one permutation across all NTT slots and appears to block the attack, but this hasn't been formally confirmed.
