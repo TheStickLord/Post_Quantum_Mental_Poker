@@ -53,11 +53,8 @@ mixcards/                   this repository (our code only)
 ├─ tests/                   pytest: fixes present, keys and group decryption,
 │                           cheating, verifier, full games
 ├─ examples/
-│  ├─ high_card.py          the smallest complete game: a template for your own
-│  ├─ demo.py               draw / reveal board / reveal hands, with timings
 │  ├─ library_run.py        Library Run: an interactive terminal game
-│  └─ net_high_card.py      High Card for two computers over TCP
-├─ docs/design_plan.md      original design plan
+│  └─ net_high_card.py      High Card for 2-4 computers over TCP: a template for your own game
 └─ vendor/ilmx/             fetched + patched by native/build.py (not committed)
 ```
 
@@ -69,7 +66,7 @@ You need:
 - a 64-bit gcc or clang with `__int128`. On Windows that means MSYS2 MinGW-w64 gcc (MSVC won't work). Any 64-bit gcc or clang works on Linux and macOS.
 
 ```bash
-python native/build.py            # fetch + patch ilmx, build deck sizes 4, 8, 52, run checks
+python native/build.py            # fetch + patch ilmx, build deck sizes 4, 8, 16, 32, 48, 52, run checks
 pip install -e ".[test]"          # installs mixcards (+ pytest and numpy for the tests)
 ```
 
@@ -92,10 +89,8 @@ To start over, delete `vendor/` and `mixcards/_lib/`, then rerun the script.
 ```bash
 python -m pytest                          # whole suite, real shuffle proofs (several minutes)
 python -m pytest tests/test_keys.py       # just the key and decryption tests (seconds)
-python examples/high_card.py              # the smallest complete game (~1-2 min)
-python examples/demo.py -n 3 --save game.mxt
+python examples/library_run.py --deck 8 --save game.mxt   # play Library Run in the terminal
 mixcards verify game.mxt                  # rechecks everything, incl. shuffle proofs
-python examples/library_run.py --deck 8   # play Library Run in the terminal
 ```
 
 ```python
@@ -126,23 +121,26 @@ Commands: `r` reveal, `s` stop, `h` look at your hidden card, `q` quit (ends the
 **Every player is needed to open a card** (n-of-n), so no group of players can peek at a card without the rest.
 
 ```bash
-python examples/library_run.py -n 3 --deck 8       # real proofs, ~17 s per player per shuffle
+python examples/library_run.py -n 3 --deck 8 --rounds 3   # real proofs, ~17 s per player per shuffle
 python examples/library_run.py --save run.mxt      # 52 cards, real proofs (~2 min per player per shuffle)
 mixcards verify run.mxt
 ```
 
 ## Play over the network
 
-[examples/net_high_card.py](examples/net_high_card.py) plays High Card between two
-computers. Both need this repository built (`python native/build.py`).
+[examples/net_high_card.py](examples/net_high_card.py) plays High Card between 2–4
+computers. All of them need this repository built (`python native/build.py`).
 
 ```bash
 python examples/net_high_card.py host               # on the host: prints its IP address and a 4-letter game code
-python examples/net_high_card.py join 192.168.1.20  # on the other computer: asks for the game code
+python examples/net_high_card.py host --players 4 --deck 8   # more players, other deck size (4, 8, 16, 32, 48, 52)
+python examples/net_high_card.py join 192.168.1.20  # on every other computer: asks for the game code
 ```
 
 - **Same Wi-Fi:** use the address the host prints. Windows may ask the host to allow
-  Python through the firewall (port 5151, change it with `--port`).
+  Python through the firewall (port 5151, change it with `--port`). With 3 or 4 players
+  the players also connect to each other: player k listens on port 5151 + k (the last
+  player to join doesn't listen), so allow those ports too, or pick one with `--listen-port`.
 - **Over the internet:** the host needs an address the other computer can reach, e.g. both
   on a VPN like Tailscale, or a forwarded port on the host's router.
 - **The game code** (4 letters, e.g. `QFXK`) encrypts and authenticates the whole connection

@@ -12,7 +12,7 @@ README.md). This script gets it straight from the authors' repository instead:
        patch stamp
 
 Usage:
-    python native/build.py            # default deck sizes (4, 8, 52)
+    python native/build.py            # default deck sizes (4, 8, 16, 32, 48, 52)
     python native/build.py 10 20      # specific sizes
     python native/build.py --no-check # skip step 5
 
