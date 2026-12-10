@@ -76,29 +76,6 @@ After building, the script runs ilmx's own `test_rlwe` and each library's self-t
 
 To start over, delete `vendor/` and `mixcards/_lib/`, then rerun the script.
 
-## Running
-
-```bash
-python -m pytest                          # whole suite, real shuffle proofs (several minutes)
-python -m pytest tests/test_keys.py       # just the key and decryption tests (seconds)
-python examples/library_run.py --deck 8 --save game.mxt   # play Library Run in the terminal
-mixcards verify game.mxt                  # rechecks everything, incl. shuffle proofs
-```
-
-```python
-from mixcards import Table
-tb = Table(players=4, deck_size=8)
-tb.setup()            # seed commit/reveal, everyone's key with a proof, joint key, deck
-tb.shuffle()          # each player shuffles; ilmx proofs verified
-a, b = tb.draw(0, 2)  # private: only player 0 learns these cards (tb.players[0].hand)
-tb.reveal()           # open the top card of the deck for everyone
-tb.reveal(a)          # player 0 opens one of their cards for everyone
-tb.end()              # publish private draws and key secrets for the audit
-
-from mixcards import verify_transcript
-print(verify_transcript(tb.t_log).summary())
-```
-
 ## Play: Library Run
 
 [examples/library_run.py](examples/library_run.py) is a hot-seat terminal game for 2–4 players. The *library* is the deck, which everyone shuffled together, so nobody knows its order.
