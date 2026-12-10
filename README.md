@@ -8,7 +8,7 @@ servers become players. Cards are opened by **group decryption**: every player h
 secret key, and a card can only be opened when **every player** contributes a partial
 decryption. No group smaller than the whole table can read a card.
 
-This is the **simplified** version: games are built from just three primitives,
+This is the simplified version: games are built from just three primitives,
 `shuffle`, `draw` and `reveal`, each with its zero-knowledge proofs.
 
 Research prototype. Neither ilmx nor this code has been audited. We found and fixed several
@@ -16,8 +16,8 @@ bugs in ilmx; see [CHANGES_TO_ILMX.md](CHANGES_TO_ILMX.md).
 
 ## Licensing: ilmx is not included
 
-ilmx has no license file, so this repository **does not contain or redistribute its source
-code**. `native/build.py` downloads ilmx from the authors' GitHub repository at a pinned
+ilmx has no license file, so this repository does not contain or redistribute its source
+code. `native/build.py` downloads ilmx from the authors' GitHub repository at a pinned
 commit and applies our fixes (`patches/ilmx-fixes.patch`) on your machine.
 
 Everything else here is our own work. Until the ilmx authors add a license:
@@ -70,15 +70,7 @@ python native/build.py            # fetch + patch ilmx, build deck sizes 4, 8, 1
 pip install -e ".[test]"          # installs mixcards (+ pytest and numpy for the tests)
 ```
 
-`native/build.py 10 20` builds other deck sizes. It **stops with an error** rather than
-build anything other than ilmx at the pinned commit with exactly our patch:
-- a different commit;
-- extra or missing edits in `vendor/ilmx`;
-- a patch that doesn't apply cleanly.
-
-There are two more guards:
-- `mixcards_api.c` won't compile without the patch's stamp;
-- the Python loader refuses a library that doesn't report it.
+`native/build.py 10 20` builds other deck sizes.
 
 After building, the script runs ilmx's own `test_rlwe` and each library's self-test.
 
@@ -118,8 +110,6 @@ print(verify_transcript(tb.t_log).summary())
 
 Commands: `r` reveal, `s` stop, `h` look at your hidden card, `q` quit (ends the game), `?` help. The game ends with an independent verification of the whole game.
 
-**Every player is needed to open a card** (n-of-n), so no group of players can peek at a card without the rest.
-
 ```bash
 python examples/library_run.py -n 3 --deck 8 --rounds 3   # real proofs, ~17 s per player per shuffle
 python examples/library_run.py --save run.mxt      # 52 cards, real proofs (~2 min per player per shuffle)
@@ -141,14 +131,7 @@ python examples/net_high_card.py join 192.168.1.20  # on every other computer: a
   Python through the firewall (port 5151, change it with `--port`). With 3 or 4 players
   the players also connect to each other: player k listens on port 5151 + k (the last
   player to join doesn't listen), so allow those ports too, or pick one with `--listen-port`.
-- **Over the internet:** the host needs an address the other computer can reach, e.g. both
-  on a VPN like Tailscale, or a forwarded port on the host's router.
-- **The game code** (4 letters, e.g. `QFXK`) encrypts and authenticates the whole connection
-  (scrypt + SHAKE256 + HMAC-SHA256, all symmetric, so quantum computers don't break them).
-  Send it to the other player some other way, e.g. by text message. A wrong code is refused
-  straight away. It's short, so someone who records your traffic could try all 456,976
-  codes offline; the slow key setup makes that take about 30 hours of one CPU core. That's
-  fine for a casual game, not against a determined attacker.
+- **The game code** (4 letters, e.g. `QFXK`) encrypts and authenticates the whole connection.
 - **Data sent:** a shuffle proof is about 16 MB for 8 cards and 97 MB for 52, so an
   8-card game moves about 17 MB each way.
 - Each computer checks every proof as it arrives, then rechecks the whole game and saves
@@ -202,12 +185,9 @@ and the game is over when the deck is used up (start a new `Table` for the next 
 
 ## How the shared secret works
 
-**n-of-n additive keys.** Each player i picks a short (ternary) secret `s_i` and publishes
+**n-of-n additive keys.** Each player i picks a short secret `s_i` and publishes
 `b_i = a·s_i + e_i`. The joint public key is `B = Σ_i b_i`, so the joint secret is
 `S = Σ_i s_i`, which nobody knows. Opening a card needs every `s_i`, so it needs every player.
-
-Keys are *short* polynomials. That's why Lyubashevsky-style proofs can show that each
-partial decryption really used the same `s_i` as the published `b_i`.
 
 | Step | What happens | Checked by |
 |---|---|---|
@@ -293,11 +273,3 @@ It also checks the rules (`RuleError` for shuffling twice, drawing too many, rev
 `tests/test_network.py` checks the message encoding, that the encrypted connection refuses a
 wrong game code, a tampered frame and a replayed frame, and plays one full game between two
 `NetworkTable`s over a localhost TCP connection (identical transcripts, both valid).
-
-## Limitations and next steps
-
-- **Simplified instruction set.** No reshuffle, discard, private peeks, passing cards, dropouts or t-of-n thresholds: if a player stops responding, no card can be opened. The full version with those features is on the `main` branch.
-- **Proofs are approximate.** The key and partial proofs have relaxed soundness: a cheater can only deviate by noise around 2⁵⁰, far too little to change a card bit (that takes about 2⁶¹).
-- **Shuffle soundness.** ilmx's shuffle soundness has not been formally re-checked against the 2025 NTT-slot-splicing attack (ePrint 2025/658). ilmx proves every committed permutation entry has degree < 4, which forces one permutation across all NTT slots and appears to block the attack, but this hasn't been formally confirmed.
-- **Fixed shuffle size.** Each shuffle handles exactly `deck_size` cards, set at compile time (`PQMX_NV`), with one library per size. That's why there's only one shuffle per game in this version.
-- **License.** ilmx has no license file (see *Licensing* above). Ask the authors before bundling ilmx or publishing to PyPI.
