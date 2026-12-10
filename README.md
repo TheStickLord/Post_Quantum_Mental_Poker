@@ -61,7 +61,6 @@ mixcards/                   this repository (our code only)
 ## Setup
 
 You need:
-- git;
 - Python 3.9+;
 - a 64-bit gcc or clang with `__int128`. On Windows that means MSYS2 MinGW-w64 gcc (MSVC won't work). Any 64-bit gcc or clang works on Linux and macOS.
 
