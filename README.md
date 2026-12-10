@@ -11,8 +11,7 @@ decryption. No group smaller than the whole table can read a card.
 This is the simplified version: games are built from just three primitives,
 `shuffle`, `draw` and `reveal`, each with its zero-knowledge proofs.
 
-Research prototype. Neither ilmx nor this code has been audited. We found and fixed several
-bugs in ilmx; see [CHANGES_TO_ILMX.md](CHANGES_TO_ILMX.md).
+Research prototype. Neither ilmx nor this code has been audited.
 
 ## Licensing: ilmx is not included
 
